@@ -46,9 +46,19 @@ class AppHarnessOrchestrator(
             target: MutableList<HarnessMessage>,
             message: HarnessMessage
         ) {
-            target += message
+            val attributed = message.copy(
+                source = message.source ?: when (message.role) {
+                    HarnessMessageRole.USER -> HarnessMessageSource.DIAGNOSTIC
+                    HarnessMessageRole.ASSISTANT -> HarnessMessageSource.MODEL
+                    HarnessMessageRole.TOOL -> HarnessMessageSource.TOOL
+                    HarnessMessageRole.SYSTEM -> null
+                },
+                runId = request.runId,
+                preserveOriginalContent = true
+            )
+            target += attributed
             if (message.role != HarnessMessageRole.SYSTEM) {
-                request.onConversationMessage?.invoke(message)
+                request.onConversationMessage?.invoke(attributed)
             }
         }
 
@@ -181,10 +191,14 @@ class AppHarnessOrchestrator(
             message = "正在组装 Harness 提示词"
         )
         messages += HarnessMessage(HarnessMessageRole.SYSTEM, preparedPrompt.systemPrompt)
-        messages += restoredConversation
+        messages += restoredConversation.map { it.copy(preserveOriginalContent = true) }
+        val currentRunStartIndex = messages.size
         appendConversationMessage(
             messages,
-            HarnessMessage(HarnessMessageRole.USER, preparedPrompt.userPrompt)
+            HarnessMessage(
+                HarnessMessageRole.USER, preparedPrompt.userPrompt,
+                source = HarnessMessageSource.USER_INPUT
+            )
         )
         traceLogger.record(
             runId = request.runId,
@@ -294,7 +308,12 @@ class AppHarnessOrchestrator(
                         iteration = iteration,
                         messages = messages.toList(),
                         diagnostics = feedback?.diagnostics.orEmpty().let(::compactDiagnostics),
-                        metadata = request.metadata
+                        metadata = request.metadata,
+                        context = HarnessRequestContext(
+                            workspacePath = request.workspacePath,
+                            currentTaskStartIndex = currentRunStartIndex,
+                            targetPaths = request.fileTasks.map { it.path }
+                        )
                     ),
                     emit = { stage, outcome, message, diagnostics ->
                         emit(
@@ -529,11 +548,13 @@ class AppHarnessOrchestrator(
                     "dependency_count" to task.dependsOn.size.toString()
                 )
                 val taskMessages = messages.toMutableList()
+                val taskStartIndex = taskMessages.size
                 appendConversationMessage(
                     taskMessages,
                     HarnessMessage(
                         HarnessMessageRole.USER,
-                        buildFileTaskPrompt(task, taskNumber, scheduledTasks.size)
+                        buildFileTaskPrompt(task, taskNumber, scheduledTasks.size),
+                        source = HarnessMessageSource.HOST_TASK
                     )
                 )
                 traceLogger.record(
@@ -562,13 +583,15 @@ class AppHarnessOrchestrator(
                     appendConversationMessage(taskMessages, HarnessMessage(
                         role = HarnessMessageRole.ASSISTANT,
                         content = "",
-                        toolCalls = listOf(call)
+                        toolCalls = listOf(call),
+                        source = HarnessMessageSource.HOST_CONTEXT
                     ))
                     appendConversationMessage(taskMessages, HarnessMessage(
                         role = HarnessMessageRole.TOOL,
                         content = buildToolResultMessage(result),
                         toolCallId = call.id,
-                        toolName = call.name
+                        toolName = call.name,
+                        source = HarnessMessageSource.HOST_CONTEXT
                     ))
                     if (!result.success) {
                         throw IllegalStateException(
@@ -595,7 +618,13 @@ class AppHarnessOrchestrator(
                             purpose = activePurpose,
                             iteration = iteration,
                             messages = taskMessages.toList(),
-                            metadata = taskMetadata
+                            metadata = taskMetadata,
+                            context = HarnessRequestContext(
+                                workspacePath = request.workspacePath,
+                                currentTaskStartIndex = taskStartIndex,
+                                targetPaths = listOf(task.path),
+                                dependencyPaths = contextPaths
+                            )
                         ),
                         emit = { stage, outcome, message, diagnostics ->
                             emit(
@@ -1147,7 +1176,9 @@ class AppHarnessOrchestrator(
                         attemptRequest = attemptRequest.copy(
                             messages = attemptRequest.messages + HarnessMessage(
                                 role = HarnessMessageRole.USER,
-                                content = buildProtocolRetryPrompt(message)
+                                content = buildProtocolRetryPrompt(message),
+                                source = HarnessMessageSource.DIAGNOSTIC,
+                                runId = attemptRequest.runId
                             )
                         )
                     }

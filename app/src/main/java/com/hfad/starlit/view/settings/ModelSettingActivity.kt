@@ -12,6 +12,7 @@ import android.widget.ArrayAdapter
 import android.widget.AutoCompleteTextView
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
@@ -32,6 +33,7 @@ import com.hfad.starlit.data.api.provider.ModelListApiService
 import com.hfad.starlit.data.database.AppDatabase
 import com.hfad.starlit.data.database.provider.ProviderEntity
 import com.hfad.starlit.data.preferences.provider.ActiveModelStore
+import com.hfad.starlit.data.preferences.provider.ModelTokenLimitStore
 import com.hfad.starlit.data.repository.provider.ProviderRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
@@ -125,6 +127,7 @@ class ModelSettingActivity : AppCompatActivity() {
             ActiveModelStore.setActive(this, pid, modelName)
             Toast.makeText(this, "已选择模型：$modelName", Toast.LENGTH_SHORT).show()
         }
+        modelAdapter.onModelLongClick = ::showModelTokenLimits
         rvModelList.layoutManager = LinearLayoutManager(this)
         rvModelList.setHasFixedSize(true)
         rvModelList.itemAnimator = null
@@ -293,7 +296,56 @@ class ModelSettingActivity : AppCompatActivity() {
     }
 
     private fun updateModelCount(count: Int) {
-        tvModelCount.text = "共 $count 个模型"
+        tvModelCount.text = "共 $count 个模型 · 长按配置 Token 额度"
+    }
+
+    private fun showModelTokenLimits(modelName: String) {
+        val providerId = currentProviderId ?: return
+        val saved = ModelTokenLimitStore.get(this, providerId, modelName)
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val padding = (24 * resources.displayMetrics.density).toInt()
+            setPadding(padding, padding / 2, padding, 0)
+        }
+        val window = EditText(this).apply {
+            hint = "上下文窗口 Token（默认 32000）"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(saved.contextWindowTokens?.toString().orEmpty())
+        }
+        val output = EditText(this).apply {
+            hint = "模型最大输出 Token（留空沿用阶段额度）"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(saved.maxOutputTokens?.toString().orEmpty())
+        }
+        form.addView(TextView(this).apply { text = "上下文窗口（Token）" })
+        form.addView(window)
+        form.addView(TextView(this).apply { text = "模型最大输出（Token）" })
+        form.addView(output)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(modelName)
+            .setMessage("填写服务商提供的模型额度。生成时同时遵守应用的上下文设置；留空恢复默认值。")
+            .setView(form)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                fun valid(input: EditText): Boolean {
+                    val text = input.text.toString().trim()
+                    if (text.isEmpty() || (text.toIntOrNull() ?: 0) > 0) return true
+                    input.error = "请输入正整数或留空"
+                    return false
+                }
+                if (valid(window) && valid(output)) {
+                    ModelTokenLimitStore.set(this, providerId, modelName, ModelTokenLimitStore.Limits(
+                        window.text.toString().trim().toIntOrNull(),
+                        output.text.toString().trim().toIntOrNull()
+                    ))
+                    dialog.dismiss()
+                }
+            }
+        }
+        dialog.show()
     }
 
     // ===================================================================

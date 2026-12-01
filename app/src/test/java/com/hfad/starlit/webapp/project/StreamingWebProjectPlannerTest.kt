@@ -1,5 +1,7 @@
 package com.hfad.starlit.webapp.project
 
+import com.hfad.starlit.chat.context.ContextBudgetExceededException
+import com.hfad.starlit.chat.context.ContextTokenCounter
 import com.hfad.starlit.data.model.chat.ChatMessage
 import com.hfad.starlit.data.api.chat.model.ChatCallConfig
 import com.hfad.starlit.data.api.chat.model.ChatRequest
@@ -799,6 +801,81 @@ class StreamingWebProjectPlannerTest {
               }
             }
         """.trimIndent()
+    }
+
+    @Test
+    fun initialPlanningOverflowIsRejectedLocallyWithoutSending() {
+        var sends = 0
+        val planner = StreamingWebProjectPlanner(config = testConfig(), streamChatCompletion = { _, _ ->
+            sends++
+            flowOf(StreamingApiService.StreamEvent.Done)
+        })
+        val failure = assertThrows(ContextBudgetExceededException::class.java) {
+            runBlocking { planner.plan("required ".repeat(15_000)) }
+        }
+        assertEquals(0, sends)
+        assertTrue(failure.message.orEmpty().contains("必需输入"))
+    }
+
+    @Test
+    fun oversizedInvalidPlanIsRemovedBeforeRepairWithoutSacrificingStageOutput() = runBlocking {
+        val requests = mutableListOf<ChatRequest>()
+        val hugeInvalidPlan = "invalid-plan ".repeat(10_000)
+        val planner = StreamingWebProjectPlanner(
+            config = testConfig(), maxTokens = 24_000,
+            streamChatCompletion = { _, request ->
+                requests += request
+                val response = if (requests.size == 1) hugeInvalidPlan else structuredPlanJson()
+                flowOf(StreamingApiService.StreamEvent.Content(response), StreamingApiService.StreamEvent.Done)
+            }
+        )
+        planner.plan("保留原始核心需求")
+        assertEquals(2, requests.size)
+        assertEquals(listOf(24_000, 24_000), requests.map { it.maxTokens })
+        val retry = requests.last().messages.joinToString("\n") { it.content.toString() }
+        assertTrue(retry.contains("保留原始核心需求"))
+        assertTrue(retry.contains("PROJECT_PLAN_CODEC_REJECTED"))
+        assertFalse(retry.contains(hugeInvalidPlan))
+    }
+
+    @Test
+    fun smallWindowReducesOutputOnlyAsRequiredAndReplaysCompleteProjectPlan() = runBlocking {
+        val requests = mutableListOf<ChatRequest>()
+        val planner = StreamingWebProjectPlanner(
+            config = testConfig().copy(contextWindowTokens = 20_000),
+            contextTokenLimit = 10_000, maxTokens = 8_000,
+            streamChatCompletion = { _, request ->
+                requests += request
+                assertTrue(ContextTokenCounter.estimateText(structuredPlanJson()) < request.maxTokens)
+                flowOf(StreamingApiService.StreamEvent.Content(structuredPlanJson()), StreamingApiService.StreamEvent.Done)
+            }
+        )
+        assertEquals(4, planner.plan("做一个测试应用").manifest.files.size)
+        val sent = requests.single()
+        assertTrue(sent.maxTokens in 4_096 until 8_000)
+        assertEquals(10_000, ContextTokenCounter.estimateApiMessages(sent.messages) + sent.maxTokens + 625)
+    }
+
+    @Test
+    fun providerContextRejectionDuringPlanRepairRetriesWithSmallerEvidenceOnce() = runBlocking {
+        val requests = mutableListOf<ChatRequest>()
+        val planner = StreamingWebProjectPlanner(
+            config = testConfig().copy(contextWindowTokens = 128_000),
+            streamChatCompletion = { _, request ->
+                requests += request
+                when (requests.size) {
+                    1 -> flowOf(StreamingApiService.StreamEvent.Content("invalid plan ".repeat(2_000)), StreamingApiService.StreamEvent.Done)
+                    2 -> flowOf(StreamingApiService.StreamEvent.Error("context_length_exceeded", httpStatus = 400))
+                    else -> flowOf(StreamingApiService.StreamEvent.Content(structuredPlanJson()), StreamingApiService.StreamEvent.Done)
+                }
+            }
+        )
+        assertEquals(4, planner.plan("最初的用户要求").manifest.files.size)
+        assertEquals(3, requests.size)
+        assertTrue(ContextTokenCounter.estimateApiMessages(requests[2].messages) < ContextTokenCounter.estimateApiMessages(requests[1].messages))
+        val finalInput = requests.last().messages.joinToString("\n") { it.content.toString() }
+        assertTrue(finalInput.contains("最初的用户要求"))
+        assertTrue(finalInput.contains("PROJECT_PLAN_CODEC_REJECTED"))
     }
 
     private fun testConfig(): ChatCallConfig {

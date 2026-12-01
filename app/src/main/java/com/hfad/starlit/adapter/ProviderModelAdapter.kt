@@ -18,6 +18,7 @@ class ProviderModelAdapter(
 ) : ListAdapter<String, ProviderModelAdapter.ViewHolder>(DIFF) {
 
     private var selectedModelName: String? = null
+    var onModelLongClick: ((String) -> Unit)? = null
 
     fun setSelected(modelName: String?) {
         if (selectedModelName == modelName) return
@@ -44,6 +45,10 @@ class ProviderModelAdapter(
                 setSelected(modelName)
                 onModelClick(modelName)
             }
+        }
+        holder.itemView.setOnLongClickListener {
+            onModelLongClick?.invoke(modelName)
+            onModelLongClick != null
         }
     }
 

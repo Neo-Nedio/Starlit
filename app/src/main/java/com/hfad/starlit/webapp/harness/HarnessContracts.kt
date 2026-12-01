@@ -62,13 +62,25 @@ enum class HarnessMessageRole {
     TOOL
 }
 
+enum class HarnessMessageSource {
+    USER_INPUT,
+    HOST_TASK,
+    HOST_CONTEXT,
+    DIAGNOSTIC,
+    MODEL,
+    TOOL
+}
+
 data class HarnessMessage(
     val role: HarnessMessageRole,
     val content: String,
     val toolCallId: String? = null,
     val toolName: String? = null,
     val toolCalls: List<HarnessToolCall> = emptyList(),
-    @Transient val preserveOriginalContent: Boolean = false
+    @Transient val preserveOriginalContent: Boolean = false,
+    // Nullable for JSONL records written before provenance was introduced.
+    val source: HarnessMessageSource? = null,
+    val runId: String? = null
 )
 
 enum class HarnessModelPurpose {
@@ -83,7 +95,15 @@ data class HarnessModelRequest(
     val iteration: Int,
     val messages: List<HarnessMessage>,
     val diagnostics: List<String> = emptyList(),
-    val metadata: Map<String, String> = emptyMap()
+    val metadata: Map<String, String> = emptyMap(),
+    val context: HarnessRequestContext = HarnessRequestContext()
+)
+
+data class HarnessRequestContext(
+    val workspacePath: String? = null,
+    val currentTaskStartIndex: Int = 0,
+    val targetPaths: List<String> = emptyList(),
+    val dependencyPaths: List<String> = emptyList()
 )
 
 data class HarnessModelTurn(

@@ -13,8 +13,9 @@ internal object HarnessConversationStore {
     private val gson = Gson()
     private val lock = Any()
 
-    fun load(context: Context, sessionId: Long): List<HarnessMessage> = synchronized(lock) {
-        val file = historyFile(context, sessionId)
+    fun load(context: Context, sessionId: Long): List<HarnessMessage> = readMessages(historyFile(context, sessionId))
+
+    internal fun readMessages(file: File): List<HarnessMessage> = synchronized(lock) {
         if (!file.isFile) return@synchronized emptyList()
 
         file.useLines { lines ->

@@ -531,6 +531,7 @@ internal suspend fun ChatViewModel.generateWebProjectFlow(
             )
             val modelRepair = StreamingHarnessModelRepair(
                 config = config,
+                contextTokenLimit = ContextLimitStore.getTokenLimit(application),
                 maxTokens = AppGenerator.resolveProjectFileOutputLimit(
                     ContextLimitStore.getTokenLimit(application)
                 ),
@@ -952,6 +953,7 @@ internal suspend fun ChatViewModel.planAndCreateWebProject(
         }
         val planner = StreamingWebProjectPlanner(
             config = config,
+            contextTokenLimit = ContextLimitStore.getTokenLimit(getApplication()),
             maxTokens = minOf(
                 WEB_PROJECT_PLAN_MAX_TOKENS,
                 ContextLimitStore.getTokenLimit(getApplication())

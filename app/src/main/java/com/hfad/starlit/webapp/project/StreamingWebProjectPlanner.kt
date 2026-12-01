@@ -1,5 +1,8 @@
 package com.hfad.starlit.webapp.project
 
+import com.hfad.starlit.chat.context.ContextBudgetExceededException
+import com.hfad.starlit.chat.context.ModelContextErrors
+import com.hfad.starlit.chat.context.ModelRequestBudget
 import com.hfad.starlit.data.model.chat.ChatMessage
 import com.hfad.starlit.data.api.chat.model.ApiMessage
 import com.hfad.starlit.data.api.chat.model.ChatCallConfig
@@ -45,6 +48,8 @@ private fun String?.isOutputBudgetExhausted(): Boolean =
         equals("max_tokens", ignoreCase = true) ||
         equals("max_output_tokens", ignoreCase = true)
 
+private class PlannerInputLimitException(message: String) : IllegalStateException(message)
+
 class StreamingWebProjectPlanner(
     private val config: ChatCallConfig,
     private val maxTokens: Int = DEFAULT_MAX_TOKENS,
@@ -52,6 +57,7 @@ class StreamingWebProjectPlanner(
     private val onProgress: suspend (Int) -> Unit = {},
     private val onStatus: suspend (String) -> Unit = {},
     private val traceLogger: HarnessTraceLogger = HarnessTraceLogger {},
+    private val contextTokenLimit: Int = Int.MAX_VALUE,
     private val streamChatCompletion: (
         ChatCallConfig,
         ChatRequest
@@ -80,6 +86,12 @@ class StreamingWebProjectPlanner(
         var previousOutputBudgetExhaustion: PlannerOutputBudgetExceededException? = null
         var failureDetails = emptyMap<String, String>()
         var response = StringBuilder()
+        val contextPolicy = ModelRequestBudget(
+            config, contextTokenLimit, maxTokens, ModelRequestBudget.PLAN_MIN_OUTPUT_TOKENS
+        )
+        var contextRetryUsed = false
+        var tighterTargetTokens: Int? = null
+        var firstContextError: String? = null
 
         traceLogger.record(
             runId = traceRunId,
@@ -122,104 +134,149 @@ class StreamingWebProjectPlanner(
                 failureDetails = emptyMap()
                 response = StringBuilder()
 
-                streamChatCompletion(config, request).collect { event ->
-                    when (event) {
-                        is StreamingApiService.StreamEvent.Start -> {
-                            traceLogger.record(
-                                runId = traceRunId,
-                                component = "PLANNER_STREAM",
-                                operation = "upstream_started",
-                                status = HarnessTraceStatus.PROGRESS,
-                                message = "项目规划上游流已建立",
-                                iteration = iteration,
-                                durationMs = elapsedMillisSince(startedAt)
-                            )
-                        }
-
-                        is StreamingApiService.StreamEvent.Thinking -> {
-                            thinkingChunks++
-                            thinkingChars += event.text.length
-                            if (!firstPayloadRecorded) {
-                                firstPayloadRecorded = true
+                val optionalIndices = request.messages.indices.filter {
+                    request.messages[it].role == ChatMessage.ROLE_ASSISTANT
+                }.toSet()
+                val prepared = contextPolicy.prepare(request.messages, optionalIndices, tighterTargetTokens)
+                request = request.copy(messages = prepared.messages, maxTokens = prepared.budget.maxTokens)
+                failureDetails = prepared.traceDetails()
+                traceLogger.record(
+                    runId = traceRunId,
+                    component = "PLANNER_CONTEXT",
+                    operation = "input_budget",
+                    status = HarnessTraceStatus.SUCCEEDED,
+                    message = "项目规划请求前上下文预算检查完成",
+                    iteration = iteration,
+                    details = prepared.traceDetails()
+                )
+                try {
+                    streamChatCompletion(config, request).collect { event ->
+                        when (event) {
+                            is StreamingApiService.StreamEvent.Start -> {
                                 traceLogger.record(
                                     runId = traceRunId,
                                     component = "PLANNER_STREAM",
-                                    operation = "first_payload",
+                                    operation = "upstream_started",
                                     status = HarnessTraceStatus.PROGRESS,
-                                    message = "收到项目规划首个流片段",
+                                    message = "项目规划上游流已建立",
                                     iteration = iteration,
-                                    durationMs = elapsedMillisSince(startedAt),
-                                    details = mapOf("payload_type" to "thinking")
+                                    durationMs = elapsedMillisSince(startedAt)
                                 )
                             }
-                            onThinking(event.text)
-                        }
 
-                        is StreamingApiService.StreamEvent.Content -> {
-                            contentChunks++
-                            if (!firstPayloadRecorded) {
-                                firstPayloadRecorded = true
+                            is StreamingApiService.StreamEvent.Thinking -> {
+                                thinkingChunks++
+                                thinkingChars += event.text.length
+                                if (!firstPayloadRecorded) {
+                                    firstPayloadRecorded = true
+                                    traceLogger.record(
+                                        runId = traceRunId,
+                                        component = "PLANNER_STREAM",
+                                        operation = "first_payload",
+                                        status = HarnessTraceStatus.PROGRESS,
+                                        message = "收到项目规划首个流片段",
+                                        iteration = iteration,
+                                        durationMs = elapsedMillisSince(startedAt),
+                                        details = mapOf("payload_type" to "thinking")
+                                    )
+                                }
+                                onThinking(event.text)
+                            }
+
+                            is StreamingApiService.StreamEvent.Content -> {
+                                contentChunks++
+                                if (!firstPayloadRecorded) {
+                                    firstPayloadRecorded = true
+                                    traceLogger.record(
+                                        runId = traceRunId,
+                                        component = "PLANNER_STREAM",
+                                        operation = "first_payload",
+                                        status = HarnessTraceStatus.PROGRESS,
+                                        message = "收到项目规划首个流片段",
+                                        iteration = iteration,
+                                        durationMs = elapsedMillisSince(startedAt),
+                                        details = mapOf("payload_type" to "content")
+                                    )
+                                }
+                                response.append(event.text)
+                                onProgress(response.length)
+                            }
+
+                            is StreamingApiService.StreamEvent.Done -> {
+                                completed = true
                                 traceLogger.record(
                                     runId = traceRunId,
                                     component = "PLANNER_STREAM",
-                                    operation = "first_payload",
-                                    status = HarnessTraceStatus.PROGRESS,
-                                    message = "收到项目规划首个流片段",
+                                    operation = "stream_complete",
+                                    status = HarnessTraceStatus.SUCCEEDED,
+                                    message = if (finishReason.isOutputBudgetExhausted()) {
+                                        "模型输出预算已耗尽，项目计划可能被截断"
+                                    } else {
+                                        "项目规划流接收完成"
+                                    },
                                     iteration = iteration,
                                     durationMs = elapsedMillisSince(startedAt),
-                                    details = mapOf("payload_type" to "content")
+                                    details = responseDetails(
+                                        response = response,
+                                        contentChunks = contentChunks,
+                                        thinkingChunks = thinkingChunks,
+                                        thinkingChars = thinkingChars
+                                    ) + mapOf(
+                                        "finish_reason" to finishReason.orEmpty(),
+                                        "output_budget_exhausted" to finishReason
+                                            .isOutputBudgetExhausted().toString()
+                                    )
                                 )
                             }
-                            response.append(event.text)
-                            onProgress(response.length)
-                        }
 
-                        is StreamingApiService.StreamEvent.Done -> {
-                            completed = true
-                            traceLogger.record(
-                                runId = traceRunId,
-                                component = "PLANNER_STREAM",
-                                operation = "stream_complete",
-                                status = HarnessTraceStatus.SUCCEEDED,
-                                message = if (finishReason.isOutputBudgetExhausted()) {
-                                    "模型输出预算已耗尽，项目计划可能被截断"
-                                } else {
-                                    "项目规划流接收完成"
-                                },
-                                iteration = iteration,
-                                durationMs = elapsedMillisSince(startedAt),
-                                details = responseDetails(
-                                    response = response,
-                                    contentChunks = contentChunks,
-                                    thinkingChunks = thinkingChunks,
-                                    thinkingChars = thinkingChars
-                                ) + mapOf(
-                                    "finish_reason" to finishReason.orEmpty(),
-                                    "output_budget_exhausted" to finishReason
-                                        .isOutputBudgetExhausted().toString()
-                                )
-                            )
-                        }
-
-                        is StreamingApiService.StreamEvent.Disconnected -> {
-                            failureDetails = buildMap {
-                                put("stream_event", "disconnected")
-                                event.diagnosticId?.let { put("diagnostic_id", it) }
+                            is StreamingApiService.StreamEvent.Disconnected -> {
+                                failureDetails = failureDetails + buildMap {
+                                    put("stream_event", "disconnected")
+                                    event.diagnosticId?.let { put("diagnostic_id", it) }
+                                }
+                                throw WebAppProjectException(event.message)
                             }
-                            throw WebAppProjectException(event.message)
-                        }
 
-                        is StreamingApiService.StreamEvent.Error -> {
-                            failureDetails = buildMap {
-                                put("stream_event", "error")
-                                put("retryable", event.retryable.toString())
-                                event.httpStatus?.let { put("http_status", it.toString()) }
-                                event.diagnosticId?.let { put("diagnostic_id", it) }
-                                event.upstreamRequestId?.let { put("upstream_request_id", it) }
+                            is StreamingApiService.StreamEvent.Error -> {
+                                failureDetails = failureDetails + buildMap {
+                                    put("stream_event", "error")
+                                    put("retryable", event.retryable.toString())
+                                    event.httpStatus?.let { put("http_status", it.toString()) }
+                                    event.diagnosticId?.let { put("diagnostic_id", it) }
+                                    event.upstreamRequestId?.let { put("upstream_request_id", it) }
+                                }
+                                if (ModelContextErrors.isInputLimit(event.message, event.httpStatus)) {
+                                    throw PlannerInputLimitException(event.message)
+                                }
+                                throw WebAppProjectException(event.message)
                             }
-                            throw WebAppProjectException(event.message)
                         }
                     }
+                } catch (error: PlannerInputLimitException) {
+                    val target = minOf(prepared.budget.inputTokens / 2, prepared.afterTokens * 3 / 4)
+                    val tighter = if (!contextRetryUsed) {
+                        contextPolicy.prepare(request.messages, optionalIndices, target)
+                    } else null
+                    if (tighter != null && tighter.afterTokens < prepared.afterTokens) {
+                        firstContextError = error.message
+                        contextRetryUsed = true
+                        tighterTargetTokens = target
+                        traceLogger.record(
+                            runId = traceRunId,
+                            component = "PLANNER_CONTEXT",
+                            operation = "provider_input_retry",
+                            status = HarnessTraceStatus.PROGRESS,
+                            message = "Provider 拒绝输入超限，精简旧计划后重试一次",
+                            iteration = iteration,
+                            details = tighter.traceDetails() + failureDetails
+                        )
+                        continue
+                    }
+                    throw WebAppProjectException(
+                        listOfNotNull(firstContextError?.let { "首次 Provider 错误：$it" }, error.message)
+                            .joinToString("；") + "；本地输入估算=${prepared.afterTokens}，" +
+                            "输入预算=${prepared.budget.inputTokens}，输出预留=${prepared.budget.maxTokens}"
+                    )
                 }
                 if (!completed) throw WebAppProjectException("项目规划请求在返回完整计划前结束")
 
@@ -245,7 +302,7 @@ class StreamingWebProjectPlanner(
                             thinkingChars = thinkingChars
                         ) + mapOf(
                             "finish_reason" to finishReason.orEmpty(),
-                            "max_tokens" to maxTokens.toString(),
+                            "max_tokens" to request.maxTokens.toString(),
                             "output_budget_exhausted" to "true"
                         )
                     )
@@ -269,7 +326,7 @@ class StreamingWebProjectPlanner(
                     if (finishReason.isOutputBudgetExhausted()) {
                         throw PlannerOutputBudgetExceededException(
                             finishReason = requireNotNull(finishReason),
-                            maxTokens = maxTokens,
+                            maxTokens = request.maxTokens,
                             partialResponseChars = response.length
                         )
                     }
@@ -282,7 +339,7 @@ class StreamingWebProjectPlanner(
                     ) {
                         previousOutputBudgetExhaustion = error
                     }
-                    failureDetails = diagnosticTraceDetails(diagnostics) +
+                    failureDetails = failureDetails + diagnosticTraceDetails(diagnostics) +
                         previousOutputBudgetExhaustion
                             ?.traceDetails()
                             ?.mapKeys { (key, _) -> "first_attempt_$key" }
@@ -391,6 +448,7 @@ class StreamingWebProjectPlanner(
                         iteration = nextIteration,
                         finishReasonListener = { reason -> finishReason = reason }
                     )
+                    tighterTargetTokens = null
                     traceLogger.record(
                         runId = traceRunId,
                         component = "PLANNER_REPAIR",
@@ -491,7 +549,12 @@ class StreamingWebProjectPlanner(
                 contentChunks = contentChunks,
                 thinkingChunks = thinkingChunks,
                 thinkingChars = thinkingChars
-            ) + priorBudgetDetails + failureDetails + mapOf(
+            ) + priorBudgetDetails + failureDetails +
+                (if (error is ContextBudgetExceededException) mapOf(
+                    "required_input_tokens" to error.requiredInputTokens.toString(),
+                    "available_output_tokens" to error.availableOutputTokens.toString(),
+                    "effective_window" to error.windowTokens.toString()
+                ) else emptyMap()) + mapOf(
                 "phase" to phase.logValue,
                 "stream_completed" to completed.toString(),
                 "error_type" to error::class.java.simpleName,

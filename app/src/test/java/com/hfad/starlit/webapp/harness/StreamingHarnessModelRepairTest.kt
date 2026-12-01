@@ -1,5 +1,11 @@
 package com.hfad.starlit.webapp.harness
 
+import com.google.gson.Gson
+import com.hfad.starlit.chat.context.ContextBudgetExceededException
+import com.hfad.starlit.chat.context.ContextTokenCounter
+import com.hfad.starlit.data.logging.chat.HarnessConversationStore
+import com.hfad.starlit.data.logging.harness.HarnessTraceEvent
+import com.hfad.starlit.data.logging.harness.HarnessTraceLogger
 import com.hfad.starlit.data.api.chat.model.ChatCallConfig
 import com.hfad.starlit.data.api.chat.model.ChatRequest
 import com.hfad.starlit.data.api.chat.service.StreamingApiService
@@ -12,6 +18,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
 
 class StreamingHarnessModelRepairTest {
 
@@ -251,6 +258,297 @@ class StreamingHarnessModelRepairTest {
                 message = "unauthorized",
                 httpStatus = 401
             ).isNetworkFailure
+        )
+    }
+
+    @Test
+    fun belowThresholdSendsCompleteOriginalHistoryAndTracesSameApiEstimate() = runBlocking {
+        val history = action("write", "write_file", "cart.js", "x".repeat(2_000))
+        val input = modelRequest().copy(messages = modelRequest().messages + history)
+        val requests = mutableListOf<ChatRequest>()
+        val traces = mutableListOf<HarnessTraceEvent>()
+        capturingRepair(requests, traces).requestTurn(input)
+        val expected = HarnessSingleActionProtocol.toApiMessages(input.messages.map {
+            it.copy(preserveOriginalContent = true)
+        })
+        assertEquals(expected, requests.single().messages)
+        val trace = traces.single { it.component == "MODEL_CONTEXT" }
+        assertEquals(ContextTokenCounter.estimateApiMessages(expected).toString(), trace.details["input_tokens_before"])
+        assertEquals("0", trace.details["input_tokens_saved"])
+    }
+
+    @Test
+    fun restoredLongHistoryCompactsWritesPreservingConstraintsDependenciesAndDiagnosticsAndJsonl() = runBlocking {
+        val workspace = Files.createTempDirectory("harness-context").toFile()
+        try {
+            workspace.resolve("cart.js").writeText("function checkout() { return 'current'; }")
+            val body = "old implementation ".repeat(7_000)
+            val old = listOf(HarnessMessage(HarnessMessageRole.USER, "checkout() 的调用方式保持原样")) +
+                action("write", "write_file", "cart.js", body) +
+                listOf(HarnessMessage(HarnessMessageRole.ASSISTANT, "cart.js 决策：继续使用 checkout()"))
+            val current = listOf(
+                HarnessMessage(HarnessMessageRole.USER, "修复 cart.js 结算跳转", source = HarnessMessageSource.USER_INPUT),
+                HarnessMessage(HarnessMessageRole.USER, "验收：结算跳转到付款页", source = HarnessMessageSource.HOST_TASK)
+            ) + action("host-plan", "read_file", "project.json", "project contract", HarnessMessageSource.HOST_CONTEXT) +
+                action("host-dep", "read_file", "router.js", "export function route() {}", HarnessMessageSource.HOST_CONTEXT) +
+                listOf(HarnessMessage(HarnessMessageRole.USER, "CHECKOUT_ROUTE_FAILED: cart.js", source = HarnessMessageSource.DIAGNOSTIC)) +
+                action("failed", "read_file", "cart.js", "CHECKOUT_ROUTE_FAILED", success = false)
+            val input = modelRequest().copy(
+                messages = listOf(HarnessMessage(HarnessMessageRole.SYSTEM, "system")) + old + current,
+                diagnostics = listOf("CHECKOUT_ROUTE_FAILED"),
+                context = HarnessRequestContext(workspace.path, 1 + old.size, listOf("cart.js"), listOf("project.json", "router.js"))
+            )
+            val jsonl = workspace.resolve("history.jsonl")
+            jsonl.writeText(old.joinToString("\n") { Gson().toJson(it) } + "\n")
+            val storedBefore = jsonl.readText()
+            val requests = mutableListOf<ChatRequest>()
+            val traces = mutableListOf<HarnessTraceEvent>()
+            capturingRepair(requests, traces, maxTokens = 8_000).requestTurn(input)
+            val sent = requests.single().messages.joinToString("\n") { it.content.toString() }
+            assertTrue(sent.contains("starlit-history-omitted"))
+            assertTrue(sent.contains("checkout() 的调用方式保持原样"))
+            assertTrue(sent.contains("cart.js 决策"))
+            assertTrue(sent.contains("project contract"))
+            assertTrue(sent.contains("export function route() {}"))
+            assertTrue(sent.contains("CHECKOUT_ROUTE_FAILED"))
+            assertTrue(sent.contains("验收：结算跳转到付款页"))
+            assertFalse(sent.contains(body))
+            assertEquals(body, input.messages[2].toolCalls.single().arguments["content"])
+            assertEquals(storedBefore, jsonl.readText())
+            val reloaded = HarnessConversationStore.readMessages(jsonl)
+            assertEquals(body, reloaded[1].toolCalls.single().arguments["content"])
+            assertTrue(reloaded.all { it.preserveOriginalContent })
+            assertEquals(null, reloaded.first().source)
+            val trace = traces.single { it.component == "MODEL_CONTEXT" }
+            val after = ContextTokenCounter.estimateApiMessages(requests.single().messages)
+            assertEquals(after.toString(), trace.details["input_tokens_after"])
+            assertTrue(trace.details.getValue("input_tokens_saved").toInt() > 40_000)
+            assertEquals(8_000, requests.single().maxTokens)
+        } finally {
+            workspace.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pairedReadsDeduplicateByPathAndContentAcrossReusedIdsAndKeepEvidenceOrder() = runBlocking {
+        val old = action("host-read-1-1", "read_file", "cart.js", "VERSION_ONE") +
+            listOf(HarnessMessage(HarnessMessageRole.USER, "VERSION_ONE 原始诊断", source = HarnessMessageSource.DIAGNOSTIC)) +
+            action("host-read-1-1", "read_file", "cart.js", "VERSION_TWO") +
+            action("host-read-1-1", "read_file", "cart.js", "VERSION_ONE")
+        val messages = modelRequest().messages.take(1) + old + modelRequest().messages.last()
+        val input = modelRequest().copy(messages = messages, context = HarnessRequestContext(currentTaskStartIndex = messages.lastIndex))
+        val prepared = HarnessContextCompressor(com.hfad.starlit.chat.context.ModelRequestBudget(
+            testConfig(), 32_000, 4_096, 4_096
+        )).prepare(input, tighterTargetTokens = 20_000)
+        val sent = prepared.messages.joinToString("\n") { it.content.toString() }
+        assertEquals(2, Regex("starlit-tool-result call-id=").findAll(sent).count())
+        assertTrue(sent.indexOf("VERSION_ONE 原始诊断") < sent.indexOf("VERSION_TWO"))
+        assertTrue(sent.indexOf("VERSION_TWO") < sent.lastIndexOf("VERSION_ONE"))
+        assertEquals(1, prepared.processedBlocks)
+    }
+
+    @Test
+    fun ambiguousCrossRunToolPairIsProtectedAndFailsLocallyInsteadOfDroppingBody() {
+        val pair = action("reused", "write_file", "cart.js", "x".repeat(80_000))
+        val input = modelRequest().copy(messages = modelRequest().messages + listOf(
+            pair[0].copy(runId = "first"), pair[1].copy(runId = "second")
+        ))
+        val requests = mutableListOf<ChatRequest>()
+        assertThrows(ContextBudgetExceededException::class.java) {
+            runBlocking { capturingRepair(requests).requestTurn(input) }
+        }
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun successfulLatestWriteMayOmitItsBodyWhilePreservingTheAwaitedToolResult() = runBlocking {
+        val workspace = Files.createTempDirectory("harness-latest-write").toFile()
+        try {
+            val body = "const item = 1;\n".repeat(8_000)
+            workspace.resolve("cart.js").writeText(body)
+            val messages = modelRequest().messages + action("latest-write", "write_file", "cart.js", body)
+            val requests = mutableListOf<ChatRequest>()
+            capturingRepair(requests, maxTokens = 8_000).requestTurn(modelRequest().copy(
+                messages = messages, context = HarnessRequestContext(workspace.path, 1, listOf("cart.js"))
+            ))
+            val sent = requests.single().messages.joinToString("\n") { it.content.toString() }
+            assertTrue(sent.contains("starlit-history-omitted"))
+            assertTrue(sent.contains("starlit-tool-result call-id=\"latest-write\""))
+            assertFalse(sent.contains(body))
+            assertEquals(8_000, requests.single().maxTokens)
+        } finally {
+            workspace.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun obsoleteWriteWithoutReadableWorkspaceFileIsEvictedAsACompleteAction() = runBlocking {
+        val old = action("obsolete-write", "write_file", "deleted.js", "x".repeat(100_000))
+        val messages = modelRequest().messages.take(1) + old + modelRequest().messages.last()
+        val requests = mutableListOf<ChatRequest>()
+        capturingRepair(requests).requestTurn(modelRequest().copy(
+            messages = messages, context = HarnessRequestContext(currentTaskStartIndex = messages.lastIndex)
+        ))
+        val sent = requests.single().messages.joinToString("\n") { it.content.toString() }
+        assertFalse(sent.contains("deleted.js"))
+        assertFalse(sent.contains("obsolete-write"))
+        assertFalse(sent.contains("<starlit-history-omitted chars="))
+        assertTrue(sent.contains("build an app"))
+    }
+
+    @Test
+    fun duplicateCurrentDependencyKeepsOnlyTheLatestEquivalentCompleteRead() {
+        val messages = modelRequest().messages +
+            action("host", "read_file", "router.js", "current source", HarnessMessageSource.HOST_CONTEXT) +
+            action("model", "read_file", "router.js", "current source")
+        val prepared = HarnessContextCompressor(com.hfad.starlit.chat.context.ModelRequestBudget(
+            testConfig(), 32_000, 4_096, 4_096
+        )).prepare(modelRequest().copy(
+            messages = messages, context = HarnessRequestContext(currentTaskStartIndex = 1, dependencyPaths = listOf("router.js"))
+        ), tighterTargetTokens = 20_000)
+        val sent = prepared.messages.joinToString("\n") { it.content.toString() }
+        assertFalse(sent.contains("call-id=\"host\""))
+        assertTrue(sent.contains("call-id=\"model\""))
+        assertTrue(sent.contains("current source"))
+    }
+
+    @Test
+    fun mandatoryInputAboveTargetButWithinBudgetStillSendsWithoutReducingOutput() = runBlocking {
+        val requests = mutableListOf<ChatRequest>()
+        val input = modelRequest().copy(messages = listOf(
+            HarnessMessage(HarnessMessageRole.SYSTEM, "system"),
+            HarnessMessage(HarnessMessageRole.USER, "requirement ".repeat(1_250))
+        ))
+        capturingRepair(requests, maxTokens = 1_000, config = testConfig().copy(contextWindowTokens = 10_000)).requestTurn(input)
+        val sent = requests.single()
+        val estimate = ContextTokenCounter.estimateApiMessages(sent.messages)
+        assertTrue(estimate > (10_000 - 625 - 1_000) * 65 / 100)
+        assertTrue(estimate <= 10_000 - 625 - 1_000)
+        assertEquals(1_000, sent.maxTokens)
+    }
+
+    @Test
+    fun requiredInputAndMinimumOutputOverflowMakesZeroProviderRequests() {
+        val requests = mutableListOf<ChatRequest>()
+        val input = modelRequest().copy(messages = listOf(
+            HarnessMessage(HarnessMessageRole.SYSTEM, "system"),
+            HarnessMessage(HarnessMessageRole.USER, "x".repeat(20_000))
+        ))
+        val failure = assertThrows(ContextBudgetExceededException::class.java) {
+            runBlocking {
+                capturingRepair(requests, maxTokens = 8_000, config = testConfig().copy(contextWindowTokens = 10_000)).requestTurn(input)
+            }
+        }
+        assertTrue(requests.isEmpty())
+        assertTrue(failure.availableOutputTokens < failure.minimumOutputTokens)
+        assertTrue(failure.message.orEmpty().contains("主要占用项"))
+    }
+
+    @Test
+    fun reducedOutputReplaysACompleteLargeFileActionAndHonorsUserAndModelLimits() = runBlocking {
+        val requests = mutableListOf<ChatRequest>()
+        val body = "const checkout = () => 1;\n".repeat(300)
+        val repair = StreamingHarnessModelRepair(
+            config = testConfig().copy(contextWindowTokens = 20_000),
+            contextTokenLimit = 10_000,
+            maxTokens = 8_000,
+            streamChatCompletion = { _, request ->
+                requests += request
+                assertTrue(ContextTokenCounter.estimateText(body) < request.maxTokens)
+                events(StreamingApiService.StreamEvent.Content("<starlit-write path=\"cart.js\">$body</starlit-write>"), StreamingApiService.StreamEvent.Done)
+            }
+        )
+        val turn = repair.requestTurn(modelRequest().copy(messages = listOf(
+            HarnessMessage(HarnessMessageRole.SYSTEM, "system"),
+            HarnessMessage(HarnessMessageRole.USER, "x".repeat(9_000))
+        )))
+        assertEquals(body, turn.toolCalls.single().arguments["content"])
+        val sent = requests.single()
+        assertTrue(sent.maxTokens in 4_096 until 8_000)
+        assertEquals(10_000, ContextTokenCounter.estimateApiMessages(sent.messages) + sent.maxTokens + 625)
+
+        val capped = mutableListOf<ChatRequest>()
+        capturingRepair(capped, maxTokens = 32_000, config = testConfig().copy(maxOutputTokens = 2_048)).requestTurn(modelRequest())
+        assertEquals(2_048, capped.single().maxTokens)
+    }
+
+    @Test
+    fun explicitProviderInputLimitRetriesOnlyOnceWithStrictlySmallerHistory() = runBlocking {
+        val requests = mutableListOf<ChatRequest>()
+        val old = action("old-read", "read_file", "unrelated.js", "x".repeat(8_000))
+        val messages = modelRequest().messages.take(1) + old + modelRequest().messages.last()
+        val input = modelRequest().copy(messages = messages, context = HarnessRequestContext(currentTaskStartIndex = messages.lastIndex))
+        val repair = StreamingHarnessModelRepair(
+            config = testConfig(),
+            streamChatCompletion = { _, request ->
+                requests += request
+                events(StreamingApiService.StreamEvent.Error(
+                    message = "context_length_exceeded attempt ${requests.size}", httpStatus = 400,
+                    upstreamRequestId = "provider-${requests.size}", diagnosticId = "diag-${requests.size}"
+                ))
+            }
+        )
+        val failure = assertThrows(HarnessModelTransportException::class.java) {
+            runBlocking { repair.requestTurn(input) }
+        }
+        assertEquals(2, requests.size)
+        assertTrue(ContextTokenCounter.estimateApiMessages(requests[1].messages) < ContextTokenCounter.estimateApiMessages(requests[0].messages))
+        assertTrue(requests[1].messages.any { it.content == "build an app" })
+        assertFalse(failure.isNetworkFailure)
+        assertEquals("provider-2", failure.upstreamRequestId)
+        assertTrue(failure.message.orEmpty().contains("attempt 1"))
+        assertTrue(failure.message.orEmpty().contains("本地输入估算"))
+    }
+
+    @Test
+    fun providerInputLimitDoesNotRetryWhenOnlyMandatoryMessagesRemain() {
+        var calls = 0
+        val repair = StreamingHarnessModelRepair(config = testConfig(), streamChatCompletion = { _, _ ->
+            calls++
+            events(StreamingApiService.StreamEvent.Error("maximum context length exceeded", httpStatus = 400))
+        })
+        assertThrows(HarnessModelTransportException::class.java) { runBlocking { repair.requestTurn(modelRequest()) } }
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun explicitOutputTruncationDiscardsEvenAParseableWriteBeforeReturningAnAction() {
+        listOf("length", "max_tokens", "max_output_tokens").forEach { reason ->
+            val progress = mutableListOf<HarnessModelStreamProgress>()
+            val repair = StreamingHarnessModelRepair(
+                config = testConfig(), onProgress = progress::add,
+                streamChatCompletion = { _, request ->
+                    request.finishReasonListener?.invoke(reason)
+                    events(StreamingApiService.StreamEvent.Content("<starlit-write path=\"cart.js\">partial</starlit-write>"), StreamingApiService.StreamEvent.Done)
+                }
+            )
+            val failure = assertThrows(HarnessModelOutputTruncatedException::class.java) { runBlocking { repair.requestTurn(modelRequest()) } }
+            assertEquals(reason, failure.finishReason)
+            assertEquals(HarnessModelStreamPhase.FAILED, progress.last().phase)
+        }
+    }
+
+    private fun capturingRepair(
+        requests: MutableList<ChatRequest>,
+        traces: MutableList<HarnessTraceEvent> = mutableListOf(),
+        maxTokens: Int = 4_096,
+        config: ChatCallConfig = testConfig()
+    ) = StreamingHarnessModelRepair(
+        config = config, maxTokens = maxTokens, traceLogger = HarnessTraceLogger(traces::add),
+        streamChatCompletion = { _, request ->
+            requests += request
+            events(StreamingApiService.StreamEvent.Content("<starlit-finish/>"), StreamingApiService.StreamEvent.Done)
+        }
+    )
+
+    private fun action(
+        id: String, name: String, path: String, body: String,
+        source: HarnessMessageSource? = null, success: Boolean = true
+    ): List<HarnessMessage> {
+        val arguments = if (name == "write_file") mapOf("path" to path, "content" to body) else mapOf("path" to path)
+        return listOf(
+            HarnessMessage(HarnessMessageRole.ASSISTANT, "", toolCalls = listOf(HarnessToolCall(id, name, arguments)), source = source),
+            HarnessMessage(HarnessMessageRole.TOOL, (if (success) "success\n" else "failure\n") + body.takeIf { name != "write_file" }.orEmpty(), toolCallId = id, toolName = name, source = source)
         )
     }
 

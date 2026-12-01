@@ -1,17 +1,22 @@
 package com.hfad.starlit.webapp.harness
 
+import com.hfad.starlit.data.api.chat.model.ChatCallConfig
+import com.hfad.starlit.data.api.chat.model.ChatRequest
+import com.hfad.starlit.data.api.chat.service.StreamingApiService
 import com.hfad.starlit.data.model.chat.GenerateTaskState
 import com.hfad.starlit.data.logging.harness.HarnessTraceEvent
 import com.hfad.starlit.data.logging.harness.HarnessTraceLogger
 import com.hfad.starlit.data.logging.harness.HarnessTraceStatus
 import com.hfad.starlit.webapp.project.WebAppAcceptanceContract
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
 
 class AppHarnessOrchestratorTest {
 
@@ -937,6 +942,12 @@ class AppHarnessOrchestratorTest {
             .filter { it.name == "read_file" }
             .map { it.arguments.getValue("path") }
         assertEquals(listOf("project.json", "styles.css", "app.js"), indexReads)
+        assertTrue(modelRequests.all { it.context.workspacePath == request.workspacePath })
+        assertTrue(modelRequests.all { it.context.targetPaths == listOf(it.metadata.getValue("task_path")) })
+        assertTrue(modelRequests.all { modelRequest ->
+            modelRequest.messages.filter { it.toolCalls.singleOrNull()?.name == "read_file" }
+                .all { it.source == HarnessMessageSource.HOST_CONTEXT && it.runId == request.runId }
+        })
     }
 
     @Test
@@ -1061,6 +1072,96 @@ class AppHarnessOrchestratorTest {
         assertTrue(result is HarnessRunResult.Delivered)
         assertEquals(2, requests.size)
         assertTrue(requests.last().messages.last().content.contains("TASK_INCOMPLETE_TARGET_NOT_WRITTEN"))
+    }
+
+    @Test
+    fun outputTruncationAndLocalBudgetFailureDoNotRetryOrExecuteAnyTools() = runBlocking {
+        listOf(false, true).forEach { localBudgetFailure ->
+            var sends = 0
+            var tools = 0
+            val repair = StreamingHarnessModelRepair(
+                config = ChatCallConfig("https://example.invalid", "key", "model", "openai"),
+                streamChatCompletion = { _, request ->
+                    sends++
+                    request.finishReasonListener?.invoke("length")
+                    flowOf(
+                        StreamingApiService.StreamEvent.Content("<starlit-write path=\"cart.js\">partial</starlit-write>"),
+                        StreamingApiService.StreamEvent.Done
+                    )
+                }
+            )
+            val orchestrator = AppHarnessOrchestrator(
+                modelRepair = repair,
+                fileTool = HarnessFileTool { tools++; error("No tool should execute") },
+                builder = HarnessBuilder { HarnessCheckResult(true, "ok") },
+                inspector = HarnessInspector { HarnessCheckResult(true, "ok") },
+                testRunner = HarnessTestRunner { HarnessCheckResult(true, "ok") },
+                // Keep the oversized required input intact for the local budget check.
+                promptFilter = HarnessPromptFilter { system, user -> HarnessPreparedPrompt(system, user, user) }
+            )
+            val result = orchestrator.run(newRequest().copy(userInput = if (localBudgetFailure) "x".repeat(100_000) else "修复结算"))
+            assertTrue(result is HarnessRunResult.Failed)
+            assertEquals(0, tools)
+            assertEquals(if (localBudgetFailure) 0 else 1, sends)
+            assertTrue((result as HarnessRunResult.Failed).reason.contains(if (localBudgetFailure) "上下文预算不足" else "输出额度不足"))
+        }
+    }
+
+    @Test
+    fun restoredConstraintSurvivesCompressionAndTheGeneratedEditPassesOriginalContract() = runBlocking {
+        val workspace = Files.createTempDirectory("harness-constraint-replay").toFile()
+        try {
+            workspace.resolve("cart.js").writeText("function checkout() {}")
+            val oldBody = "old checkout implementation\n".repeat(5_000)
+            val restored = listOf(
+                HarnessMessage(HarnessMessageRole.USER, "checkout() 的接口签名保持原样，不能增加参数"),
+                HarnessMessage(HarnessMessageRole.ASSISTANT, "", toolCalls = listOf(
+                    HarnessToolCall("old-write", "write_file", mapOf("path" to "cart.js", "content" to oldBody))
+                ), preserveOriginalContent = true),
+                HarnessMessage(HarnessMessageRole.TOOL, "success\nwritten", "old-write", "write_file")
+            )
+            val sent = mutableListOf<ChatRequest>()
+            val persisted = mutableListOf<HarnessMessage>()
+            val repair = StreamingHarnessModelRepair(
+                config = ChatCallConfig("https://example.invalid", "key", "model", "openai"),
+                streamChatCompletion = { _, request ->
+                    sent += request
+                    val text = request.messages.joinToString("\n") { it.content.toString() }
+                    assertTrue(text.contains("checkout() 的接口签名保持原样，不能增加参数"))
+                    assertFalse(text.contains(oldBody))
+                    val action = if (sent.size == 1) {
+                        "<starlit-write path=\"cart.js\">function checkout() { location.href = 'payment.html'; }</starlit-write>"
+                    } else "<starlit-finish/>"
+                    flowOf(StreamingApiService.StreamEvent.Content(action), StreamingApiService.StreamEvent.Done)
+                }
+            )
+            val orchestrator = AppHarnessOrchestrator(
+                modelRepair = repair,
+                fileTool = HarnessFileTool { request ->
+                    val content = request.call.arguments.getValue("content")
+                    workspace.resolve("cart.js").writeText(content)
+                    HarnessToolResult(request.call.id, true, "written", changedFiles = listOf("cart.js"))
+                },
+                builder = HarnessBuilder {
+                    HarnessCheckResult(workspace.resolve("cart.js").readText().startsWith("function checkout() {"), "signature contract")
+                },
+                inspector = HarnessInspector { HarnessCheckResult(true, "ok") },
+                testRunner = HarnessTestRunner { HarnessCheckResult(true, "ok") }
+            )
+            val result = orchestrator.run(newRequest().copy(
+                workspacePath = workspace.path, userInput = "修复 cart.js 的结算跳转",
+                restoredConversation = restored, onConversationMessage = persisted::add
+            ))
+            assertTrue(result is HarnessRunResult.Delivered)
+            assertEquals(2, sent.size)
+            assertEquals(oldBody, restored[1].toolCalls.single().arguments["content"])
+            assertEquals(HarnessMessageSource.USER_INPUT, persisted.first().source)
+            assertTrue(persisted.all { it.runId == "run-1" && it.preserveOriginalContent })
+            assertTrue(persisted.single { it.role == HarnessMessageRole.ASSISTANT && it.toolCalls.isNotEmpty() }
+                .toolCalls.single().arguments.getValue("content").contains("location.href"))
+        } finally {
+            workspace.deleteRecursively()
+        }
     }
 
     private fun newRequest(): HarnessRunRequest {

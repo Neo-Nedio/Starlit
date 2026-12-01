@@ -11,7 +11,9 @@ data class ChatCallConfig(
     val baseUrl: String,
     val apiKey: String,
     val model: String,
-    val apiFormat: String  // ProviderEntity.API_FORMAT_OPENAI / ANTHROPIC
+    val apiFormat: String,  // ProviderEntity.API_FORMAT_OPENAI / ANTHROPIC
+    val contextWindowTokens: Int? = null,
+    val maxOutputTokens: Int? = null
 ) {
     val isAnthropic: Boolean get() = apiFormat == ProviderEntity.API_FORMAT_ANTHROPIC
 }
