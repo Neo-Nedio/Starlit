@@ -1,0 +1,758 @@
+{
+  "schemaVersion": 1,
+  "name": "Starlit晴风谷物语",
+  "entry": "index.html",
+  "files": [
+    {
+      "path": "styles/app.css",
+      "role": "style",
+      "description": "移动优先的田园像素风界面，使用木纹、羊皮纸、像素边框、物品格与状态组件素材。",
+      "dependsOn": [
+        "assets/ui/badge-forest.svg", "assets/ui/badge.svg", "assets/ui/brand-medallion.svg",
+        "assets/ui/button-gold.svg", "assets/ui/button-green.svg", "assets/ui/button-paper.svg",
+        "assets/ui/fishing-water.svg", "assets/ui/item-card.svg", "assets/ui/meter-energy.svg",
+        "assets/ui/meter-health.svg", "assets/ui/meter-track.svg", "assets/ui/parchment.svg",
+        "assets/ui/range-thumb.svg", "assets/ui/range-track.svg", "assets/ui/scene-frame.svg",
+        "assets/ui/slot-selected.svg", "assets/ui/slot.svg", "assets/ui/status-plaque.svg",
+        "assets/ui/toggle-off.svg", "assets/ui/toggle-on.svg", "assets/ui/window-frame.svg",
+        "assets/ui/wood-planks.svg", "assets/ui/dpad-base.svg", "assets/ui/keycap.svg",
+        "assets/ui/quest-check.svg", "assets/ui/quest-empty.svg", "assets/ui/section-divider.svg",
+        "assets/ui/water-ripple.svg", "assets/ui/water-wave.svg", "assets/ui/world-nameplate.svg"
+      ],
+      "ownsCriteria": []
+    },
+    {
+      "path": "scripts/app.js",
+      "role": "script",
+      "description": "可探索场景、季节农场循环、物品管理、居民日程、音频设置、矿洞战斗与本地存档。",
+      "dependsOn": [
+        "assets/ground-tiles.svg", "assets/ui/world-nameplate.svg", "assets/ui/world-status-green.svg",
+        "assets/ui/world-status-amber.svg", "assets/ui/world-status-red.svg", "assets/ui/world-sign.svg",
+        "assets/ui/world-target.svg", "assets/ui/world-frame-corner.svg"
+      ],
+      "ownsCriteria": [
+        "AC-001"
+      ]
+    },
+    {
+      "path": "assets/icon.svg",
+      "role": "asset",
+      "description": "应用原创像素南瓜图标。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ground-tiles.svg",
+      "role": "asset",
+      "description": "原创像素地砖图集，包含草地、土路、河水、河岸、耕地与矿洞地面。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/title-valley.svg",
+      "role": "asset",
+      "description": "原创俯视像素农场插画，用作游戏标题场景。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/wood-planks.svg",
+      "role": "asset",
+      "description": "可平铺的深浅木板纹理，用于 HUD、操作栏、窗口标题和滚动条。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/parchment.svg",
+      "role": "asset",
+      "description": "无缝羊皮纸纹理，用于面板、背包、对话与弹窗内容区。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/window-frame.svg",
+      "role": "asset",
+      "description": "九宫格像素木框，用于主面板和标题牌。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/scene-frame.svg",
+      "role": "asset",
+      "description": "带叶纹装饰的场景木框。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/button-paper.svg",
+      "role": "asset",
+      "description": "羊皮纸按钮外观，用于次级操作和移动方向键。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/button-green.svg",
+      "role": "asset",
+      "description": "森林绿按钮外观，用于确认和选中状态。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/button-gold.svg",
+      "role": "asset",
+      "description": "金色主操作按钮外观。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/slot.svg",
+      "role": "asset",
+      "description": "背包与工具快捷栏使用的凹槽物品格。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/slot-selected.svg",
+      "role": "asset",
+      "description": "绿金高亮的选中快捷栏格子。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/meter-track.svg",
+      "role": "asset",
+      "description": "木框体力、生命与小游戏进度槽。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/meter-energy.svg",
+      "role": "asset",
+      "description": "草绿体力条纹理。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/meter-health.svg",
+      "role": "asset",
+      "description": "珊瑚红生命条纹理。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/item-card.svg",
+      "role": "asset",
+      "description": "商店、配方、任务与设置条目的装饰边框。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/badge.svg",
+      "role": "asset",
+      "description": "场景提示与消息通知的像素牌。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/badge-forest.svg",
+      "role": "asset",
+      "description": "场景名称使用的森林绿像素牌。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/status-plaque.svg",
+      "role": "asset",
+      "description": "日期、天气与金币区域使用的木质状态牌。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/brand-medallion.svg",
+      "role": "asset",
+      "description": "晴风谷品牌标牌的日光徽章底纹。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/fishing-water.svg",
+      "role": "asset",
+      "description": "钓鱼界面的可平铺河水纹理。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/toggle-off.svg",
+      "role": "asset",
+      "description": "音效设置的关闭开关。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/toggle-on.svg",
+      "role": "asset",
+      "description": "音效设置的开启开关。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/range-track.svg",
+      "role": "asset",
+      "description": "音量滑杆的木纹槽。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/range-thumb.svg",
+      "role": "asset",
+      "description": "音量滑杆的金色像素滑块。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/keycap.svg",
+      "role": "asset",
+      "description": "工具快捷键和动作提示的木框按键帽。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/dpad-base.svg",
+      "role": "asset",
+      "description": "移动方向键的木质控制底座。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/section-divider.svg",
+      "role": "asset",
+      "description": "羊皮纸章节标题的叶芽分隔饰线。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/quest-empty.svg",
+      "role": "asset",
+      "description": "任务清单的未完成标记。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/quest-check.svg",
+      "role": "asset",
+      "description": "任务清单的完成标记。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/water-wave.svg",
+      "role": "asset",
+      "description": "钓鱼窗口中的像素水波装饰。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/water-ripple.svg",
+      "role": "asset",
+      "description": "钓鱼窗口中的像素水纹。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/world-nameplate.svg",
+      "role": "asset",
+      "description": "世界内 NPC 和建筑名称牌。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/world-status-green.svg",
+      "role": "asset",
+      "description": "世界内动物健康状态牌。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/world-status-amber.svg",
+      "role": "asset",
+      "description": "世界内动物产出提示牌。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/world-status-red.svg",
+      "role": "asset",
+      "description": "世界内需要留意的状态和矿洞敌人状态牌。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/world-sign.svg",
+      "role": "asset",
+      "description": "农场出货点和矿洞入口的木牌。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/world-target.svg",
+      "role": "asset",
+      "description": "角色面前的可交互目标高亮框。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "assets/ui/world-frame-corner.svg",
+      "role": "asset",
+      "description": "游戏场景内框的四角装饰。",
+      "dependsOn": [],
+      "ownsCriteria": []
+    },
+    {
+      "path": "index.html",
+      "role": "entry",
+      "description": "游戏入口、可访问的控制元素和本地资源引用。",
+      "dependsOn": [
+        "styles/app.css",
+        "scripts/app.js",
+        "assets/icon.svg",
+        "assets/ground-tiles.svg",
+        "assets/title-valley.svg",
+        "assets/ui/wood-planks.svg",
+        "assets/ui/parchment.svg",
+        "assets/ui/window-frame.svg",
+        "assets/ui/scene-frame.svg",
+        "assets/ui/button-paper.svg",
+        "assets/ui/button-green.svg",
+        "assets/ui/button-gold.svg",
+        "assets/ui/slot.svg",
+        "assets/ui/slot-selected.svg",
+        "assets/ui/meter-track.svg",
+        "assets/ui/meter-energy.svg",
+        "assets/ui/meter-health.svg",
+        "assets/ui/item-card.svg",
+        "assets/ui/badge.svg",
+        "assets/ui/badge-forest.svg",
+        "assets/ui/status-plaque.svg",
+        "assets/ui/brand-medallion.svg",
+        "assets/ui/fishing-water.svg",
+        "assets/ui/toggle-off.svg",
+        "assets/ui/toggle-on.svg",
+        "assets/ui/range-track.svg",
+        "assets/ui/range-thumb.svg",
+        "assets/ui/keycap.svg",
+        "assets/ui/dpad-base.svg",
+        "assets/ui/section-divider.svg",
+        "assets/ui/quest-empty.svg",
+        "assets/ui/quest-check.svg",
+        "assets/ui/water-wave.svg",
+        "assets/ui/water-ripple.svg",
+        "assets/ui/world-nameplate.svg",
+        "assets/ui/world-status-green.svg",
+        "assets/ui/world-status-amber.svg",
+        "assets/ui/world-status-red.svg",
+        "assets/ui/world-sign.svg",
+        "assets/ui/world-target.svg",
+        "assets/ui/world-frame-corner.svg"
+      ],
+      "ownsCriteria": []
+    }
+  ],
+  "appSpec": {
+    "specVersion": 1,
+    "summary": "原创的 2D 像素农场生活游戏 Demo，包含农场经营、四季、储物、制作、钓鱼、矿洞战斗与六位居民的日常生活。",
+    "primaryGoal": "玩家能开始新游戏并真实操作角色完成播种、浇水、过夜生长、收获和出售，且进度能跨重启保存。",
+    "selectors": [
+      {
+        "id": "selector-start",
+        "selector": "[data-testid='start-game']",
+        "purpose": "创建并开始一局新游戏。"
+      },
+      {
+        "id": "selector-continue",
+        "selector": "[data-testid='continue-game']",
+        "purpose": "从已保存的游戏进度继续。"
+      },
+      {
+        "id": "selector-world",
+        "selector": "[data-testid='game-world']",
+        "purpose": "主要可操作的俯视角游戏场景。"
+      },
+      {
+        "id": "selector-day",
+        "selector": "[data-testid='day-status']",
+        "purpose": "显示日期、季节、时刻和天气。"
+      },
+      {
+        "id": "selector-seeds",
+        "selector": "[data-testid='tool-seeds']",
+        "purpose": "切换到种子操作。"
+      },
+      {
+        "id": "selector-action",
+        "selector": "[data-testid='action-button']",
+        "purpose": "对角色面前的目标执行当前工具操作。"
+      },
+      {
+        "id": "selector-seed-count",
+        "selector": "[data-testid='seed-count']",
+        "purpose": "显示背包中的芜菁种子数量。"
+      },
+      {
+        "id": "selector-sleep",
+        "selector": "[data-testid='end-day']",
+        "purpose": "结束当天并结算作物生长与其他状态。"
+      },
+      {
+        "id": "selector-settings",
+        "selector": "#settings-open",
+        "purpose": "调节环境音乐、操作音效与音量。"
+      }
+    ],
+    "screens": [
+      {
+        "id": "screen-title",
+        "title": "晴风谷",
+        "purpose": "开始新游戏或继续本地存档。",
+        "selectorIds": [
+          "selector-start",
+          "selector-continue"
+        ]
+      },
+      {
+        "id": "screen-farm",
+        "title": "可探索世界",
+        "purpose": "移动角色、使用工具并经营农场。",
+        "selectorIds": [
+          "selector-world",
+          "selector-day",
+          "selector-seeds",
+          "selector-action",
+          "selector-seed-count",
+          "selector-sleep",
+          "selector-settings"
+        ]
+      }
+    ],
+    "components": [
+      {
+        "id": "component-world",
+        "name": "农场世界",
+        "purpose": "显示原创地图、角色、作物、居民和可互动对象。",
+        "selectorIds": [
+          "selector-world"
+        ],
+        "states": [
+          "农场",
+          "小镇",
+          "森林河岸",
+          "矿洞"
+        ]
+      },
+      {
+        "id": "component-toolbar",
+        "name": "工具快捷栏",
+        "purpose": "选择工具并执行当前操作。",
+        "selectorIds": [
+          "selector-seeds",
+          "selector-action"
+        ],
+        "states": [
+          "未选中",
+          "选中",
+          "执行操作"
+        ]
+      },
+      {
+        "id": "component-status",
+        "name": "每日状态栏",
+        "purpose": "查看游戏日期、天气、金币和体力。",
+        "selectorIds": [
+          "selector-day"
+        ],
+        "states": [
+          "白天",
+          "夜晚",
+          "新的一天"
+        ]
+      }
+    ],
+    "state": {
+      "persistence": "STARLIT_STORAGE",
+      "storageKey": "qingfeng-valley-save-v1",
+      "fields": [
+        {
+          "name": "day",
+          "type": "number",
+          "description": "当前季节内的游戏日期。",
+          "initialValue": "1"
+        },
+        {
+          "name": "season",
+          "type": "number",
+          "description": "春夏秋冬的季节序号。",
+          "initialValue": "0"
+        },
+        {
+          "name": "minute",
+          "type": "number",
+          "description": "当前游戏内分钟数。",
+          "initialValue": "360"
+        },
+        {
+          "name": "coins",
+          "type": "number",
+          "description": "玩家金币余额。",
+          "initialValue": "180"
+        },
+        {
+          "name": "energy",
+          "type": "number",
+          "description": "当前体力。",
+          "initialValue": "100"
+        },
+        {
+          "name": "zone",
+          "type": "string",
+          "description": "当前地图区域。",
+          "initialValue": "farm"
+        },
+        {
+          "name": "player",
+          "type": "object",
+          "description": "角色坐标和朝向。"
+        },
+        {
+          "name": "inventory",
+          "type": "object",
+          "description": "工具之外的可堆叠物品与数量。"
+        },
+        {
+          "name": "plots",
+          "type": "object",
+          "description": "农场地块耕作、浇水、作物和生长阶段。"
+        },
+        {
+          "name": "fences",
+          "type": "object",
+          "description": "农场可放置木栅栏及其碰撞状态。"
+        },
+        {
+          "name": "sprinklers",
+          "type": "object",
+          "description": "自动浇水设施的位置。"
+        },
+        {
+          "name": "friendship",
+          "type": "object",
+          "description": "居民好感度。"
+        },
+        {
+          "name": "health",
+          "type": "number",
+          "description": "矿洞战斗中的生命值。"
+        },
+        {
+          "name": "storage",
+          "type": "object",
+          "description": "农场储物箱内保存的物品数量。"
+        },
+        {
+          "name": "toolLevels",
+          "type": "object",
+          "description": "可在小镇升级的工具等级。"
+        },
+        {
+          "name": "lastTalkedDay",
+          "type": "object",
+          "description": "居民每日聊天记录。"
+        },
+        {
+          "name": "lastGiftDay",
+          "type": "object",
+          "description": "居民每日礼物记录。"
+        },
+        {
+          "name": "quests",
+          "type": "object",
+          "description": "新手目标完成状态与已领取奖励。"
+        },
+        {
+          "name": "slimeX",
+          "type": "number",
+          "description": "矿洞黏团当前横坐标。"
+        },
+        {
+          "name": "slimeY",
+          "type": "number",
+          "description": "矿洞黏团当前纵坐标。"
+        },
+        {
+          "name": "settings",
+          "type": "object",
+          "description": "环境音乐、音效与音量偏好。"
+        }
+      ],
+      "emptyState": "首次打开显示开始新生活入口；开始后进入农场并显示初始工具、种子和状态。",
+      "errorStates": []
+    },
+    "interactions": [
+      {
+        "id": "interaction-start",
+        "title": "开始新生活",
+        "triggerSelectorId": "selector-start",
+        "outcome": "创建第 1 天农场状态并立即保存。",
+        "stateChanges": [
+          "创建角色、背包和起始地块",
+          "写入 Starlit 本地存档"
+        ]
+      },
+      {
+        "id": "interaction-plant",
+        "title": "在准备好的地块播种",
+        "triggerSelectorId": "selector-action",
+        "outcome": "消耗一颗芜菁种子，在角色面前的已耕地播种并扣除体力。",
+        "stateChanges": [
+          "种子减少一颗",
+          "地块进入作物生长状态",
+          "体力和时刻更新",
+          "自动存档"
+        ]
+      },
+      {
+        "id": "interaction-sleep",
+        "title": "睡觉结算",
+        "triggerSelectorId": "selector-sleep",
+        "outcome": "傍晚后回到农场农舍门前休息，结算出货、动物产出、天气与作物生长。",
+        "stateChanges": [
+          "傍晚推进日期",
+          "作物按季节与浇水状态生长",
+          "动物产出与出货收入结算",
+          "恢复体力与生命并自动存档"
+        ]
+      },
+      {
+        "id": "interaction-storage",
+        "title": "存取农场物品",
+        "triggerSelectorId": "selector-world",
+        "outcome": "走到储物箱旁可以将物品存入、取出或批量转移。",
+        "stateChanges": [
+          "背包与箱中数量同步调整",
+          "存取后自动保存"
+        ]
+      },
+      {
+        "id": "interaction-settings",
+        "title": "调整音乐与音量",
+        "triggerSelectorId": "selector-settings",
+        "outcome": "切换原创环境旋律与操作音效，调整并保存音量。",
+        "stateChanges": [
+          "音频偏好保存到本地进度"
+        ]
+      }
+    ],
+    "userFlows": [
+      {
+        "id": "flow-start-farm",
+        "title": "开始经营并播下第一颗种子",
+        "interactionIds": [
+          "interaction-start",
+          "interaction-plant"
+        ],
+        "criterionIds": [
+          "AC-001"
+        ]
+      }
+    ],
+    "design": {
+      "theme": "原创温暖田园像素游戏：草绿、木棕、米黄与柔和湖蓝，像素场景为主视觉。",
+      "tokens": [
+        {
+          "name": "color-forest",
+          "value": "#355843",
+          "purpose": "深色标题、边框和林地阴影。"
+        },
+        {
+          "name": "color-leaf",
+          "value": "#86aa63",
+          "purpose": "草地与成长状态。"
+        },
+        {
+          "name": "color-paper",
+          "value": "#f3e4bd",
+          "purpose": "面板与文字底色。"
+        },
+        {
+          "name": "color-wood",
+          "value": "#805534",
+          "purpose": "木框、工具和建筑。"
+        },
+        {
+          "name": "color-sun",
+          "value": "#e8a34b",
+          "purpose": "主要操作和金币强调。"
+        }
+      ],
+      "constraints": [
+        "移动端优先，适配 360px 和 393px 宽度并保留场景主视野。",
+        "像素场景与 UI 使用统一描边和色板，避免现代网页卡片与玻璃拟态。",
+        "按钮、触控方向键和工具格至少为 44px，支持触摸和键盘操作。",
+        "本地静态文件离线可运行，所有用户数据使用声明的 Starlit storageKey。"
+      ],
+      "viewportWidths": [
+        360,
+        393
+      ],
+      "minTouchTargetPx": 44
+    },
+    "acceptanceContract": {
+      "criteria": [
+        {
+          "id": "AC-001",
+          "title": "开始新游戏并在农场播下第一颗种子",
+          "priority": "P0",
+          "covers": [
+            "CORE_SUCCESS",
+            "EMPTY_STATE",
+            "PERSISTENCE"
+          ],
+          "setup": [],
+          "actions": [
+            {
+              "type": "CLICK",
+              "target": "[data-testid='start-game']"
+            },
+            {
+              "type": "CLICK",
+              "target": "[data-testid='tool-seeds']"
+            },
+            {
+              "type": "CLICK",
+              "target": "[data-testid='action-button']"
+            }
+          ],
+          "expected": [
+            {
+              "type": "VISIBLE",
+              "target": "[data-testid='game-world']"
+            },
+            {
+              "type": "TEXT_CONTAINS",
+              "target": "[data-testid='day-status']",
+              "value": "DAY 01"
+            },
+            {
+              "type": "TEXT_EQUALS",
+              "target": "[data-testid='seed-count']",
+              "value": "7"
+            },
+            {
+              "type": "STORAGE_EQUALS",
+              "target": "qingfeng-valley-save-v1",
+              "value": "{\"version\":1,\"day\":1,\"season\":0,\"minute\":370,\"coins\":180,\"energy\":98,\"health\":100,\"settings\":{\"audio\":true,\"volume\":0.28},\"zone\":\"farm\",\"player\":{\"x\":14,\"y\":17,\"facing\":\"down\"},\"inventory\":{\"turnipSeed\":7,\"carrotSeed\":4,\"potatoSeed\":2,\"turnip\":0,\"carrot\":0,\"potato\":0,\"strawberry\":0,\"corn\":0,\"pumpkin\":0,\"berry\":0,\"wood\":5,\"stone\":4,\"fiber\":0,\"ore\":0,\"fish\":0,\"trout\":0,\"carp\":0,\"bluefish\":0,\"egg\":0,\"hay\":4},\"plots\":{\"farm-14-18\":{\"tilled\":true,\"watered\":false,\"crop\":\"turnip\",\"growth\":0}},\"fences\":{},\"sprinklers\":{},\"storage\":{},\"toolLevels\":{\"hoe\":0,\"water\":0,\"axe\":0,\"pickaxe\":0,\"rod\":0,\"sickle\":0,\"sword\":0},\"friendship\":{\"mei\":0,\"ren\":0,\"lina\":0,\"toma\":0,\"fei\":0,\"an\":0},\"lastTalkedDay\":{},\"lastGiftDay\":{},\"animal\":{\"type\":\"chicken\",\"fed\":false,\"eggReady\":false,\"affection\":0},\"shipping\":{},\"shipped\":0,\"stats\":{\"planted\":1,\"harvested\":0,\"fishCaught\":0,\"steps\":0},\"mined\":{},\"chopped\":{},\"foraged\":{},\"slimeHp\":3,\"slimeX\":13,\"slimeY\":12,\"quests\":{\"firstSeed\":true,\"firstHarvest\":false,\"firstSale\":false,\"firstFish\":false,\"firstFed\":false,\"firstBuild\":false,\"claimed\":{}},\"unlocked\":{\"farm\":true,\"village\":true,\"forest\":true,\"mine\":false}}"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
