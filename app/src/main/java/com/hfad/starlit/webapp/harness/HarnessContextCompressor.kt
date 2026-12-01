@@ -10,7 +10,9 @@ import java.security.MessageDigest
 internal class HarnessContextCompressor(private val policy: ModelRequestBudget) {
     fun prepare(request: HarnessModelRequest, tighterTargetTokens: Int? = null): BudgetedMessages {
         val originals = request.messages.map { it.copy(preserveOriginalContent = true) }
-        val originalApi = HarnessSingleActionProtocol.toApiMessages(originals)
+        val maxExtra = request.runBudget?.limits?.maxExtraTurnsPerGrant ?: 8
+        fun toApi(messages: List<HarnessMessage>) = HarnessSingleActionProtocol.toApiMessages(messages, request.purpose, maxExtra)
+        val originalApi = toApi(originals)
         val before = ContextTokenCounter.estimateApiMessages(originalApi)
         if (tighterTargetTokens == null && !policy.initial.shouldCompress(before)) {
             return BudgetedMessages(originalApi, before, before, policy.initial, 0)
@@ -31,6 +33,12 @@ internal class HarnessContextCompressor(private val policy: ModelRequestBudget) 
         val latestDiagnostic = blocks.lastOrNull {
             it.first >= start && it.messages.any { message -> message.source == HarnessMessageSource.DIAGNOSTIC }
         }
+        val latestBudgetQuestion = blocks.lastOrNull { block ->
+            block.first >= start && block.messages.any { it.source == HarnessMessageSource.BUDGET_QUESTION }
+        }
+        val latestBudgetDecision = blocks.lastOrNull { block ->
+            block.first >= start && block.messages.any { it.source == HarnessMessageSource.BUDGET_DECISION }
+        }
         val latestReads = blocks.filter { it.call?.name == "read_file" && it.first >= start && it.success }
             .associateBy { it.path }
         val latestActions = blocks.filter { it.call != null && it.first >= start }
@@ -40,6 +48,7 @@ internal class HarnessContextCompressor(private val policy: ModelRequestBudget) 
             val readableWrite = block.call?.name == "write_file" && block.success &&
                 canReadWorkspaceFile(request.context.workspacePath, block.path)
             block.required = block.uncertain || block == latestTool || block == latestDiagnostic ||
+                block == latestBudgetQuestion || block == latestBudgetDecision ||
                 block.messages.any { message ->
                     message.role == HarnessMessageRole.SYSTEM ||
                         (message.role == HarnessMessageRole.USER &&
@@ -77,7 +86,7 @@ internal class HarnessContextCompressor(private val policy: ModelRequestBudget) 
             }
         }
 
-        fun assemble(selected: Collection<Block>) = HarnessSingleActionProtocol.toApiMessages(selected.flatMap { it.messages })
+        fun assemble(selected: Collection<Block>) = toApi(selected.flatMap { it.messages })
         val mandatory = blocks.filter { it.required }
         val budget = policy.reserve(assemble(mandatory))
         val target = minOf(budget.targetTokens, tighterTargetTokens ?: Int.MAX_VALUE)
@@ -95,7 +104,7 @@ internal class HarnessContextCompressor(private val policy: ModelRequestBudget) 
                 val block = candidates.next()
                 selected.remove(block)
                 remaining -= ContextTokenCounter.estimateApiMessages(
-                    HarnessSingleActionProtocol.toApiMessages(block.messages).drop(1)
+                    toApi(block.messages).drop(1)
                 )
             } while (remaining > target && candidates.hasNext())
             apiMessages = assemble(selected)
@@ -132,7 +141,8 @@ internal class HarnessContextCompressor(private val policy: ModelRequestBudget) 
                 // Never guess about incomplete/ambiguous tools or orphan results.
                 result += Block(index, listOf(message), uncertain =
                     message.role == HarnessMessageRole.TOOL || message.toolCalls.isNotEmpty() ||
-                        (message.role == HarnessMessageRole.ASSISTANT && "<starlit-" in message.content))
+                        (message.role == HarnessMessageRole.ASSISTANT && "<starlit-" in message.content &&
+                            message.source != HarnessMessageSource.BUDGET_RESPONSE))
                 index++
             }
         }

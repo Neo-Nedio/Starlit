@@ -38,7 +38,11 @@ data class ChatRequest(
     val tokenUsageListener: ((ModelTokenUsage) -> Unit)? = null,
 
     @Transient
-    val finishReasonListener: ((String) -> Unit)? = null
+    val finishReasonListener: ((String) -> Unit)? = null,
+
+    /** Host guard, invoked after local preparation immediately before each stream enqueue. */
+    @Transient
+    val beforeSendListener: (() -> Unit)? = null
 )
 
 data class StreamOptions(

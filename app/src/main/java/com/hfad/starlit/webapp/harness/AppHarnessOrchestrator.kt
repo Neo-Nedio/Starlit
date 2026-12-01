@@ -1,5 +1,6 @@
 package com.hfad.starlit.webapp.harness
 
+import com.hfad.starlit.chat.context.ContextBudgetExceededException
 import com.hfad.starlit.data.model.chat.GenerateTaskState
 import com.hfad.starlit.data.logging.harness.HarnessTraceLogger
 import com.hfad.starlit.data.logging.harness.HarnessTraceStatus
@@ -9,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import java.security.MessageDigest
 
 class AppHarnessOrchestrator(
@@ -21,16 +23,55 @@ class AppHarnessOrchestrator(
     private val limits: HarnessLimits = HarnessLimits(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val eventLogger: (String, GenerateTaskState.HarnessEvent) -> Unit = { _, _ -> },
-    private val traceLogger: HarnessTraceLogger = HarnessTraceLogger {}
+    private val traceLogger: HarnessTraceLogger = HarnessTraceLogger {},
+    private val monotonicClock: () -> Long = { System.nanoTime() / 1_000_000 }
 ) {
 
     suspend fun run(
         request: HarnessRunRequest,
         onEvent: suspend (GenerateTaskState.HarnessEvent) -> Unit = {}
     ): HarnessRunResult {
+        val budget = HarnessRunBudget(limits, monotonicClock)
+        val state = RunState(artifactPath = request.artifactPath)
+        return withTimeoutOrNull(budget.remainingMs) {
+            runWithinBudget(request, budget, state, onEvent)
+        } ?: run {
+            // withTimeoutOrNull only catches its own deadline; parent/user cancellation propagates.
+            val code = HarnessBudgetReason.BUDGET_RUN_TIME_LIMIT
+            val diagnostics = listOf(code.name, budget.summary()) + listOfNotNull(state.unit?.summary())
+            if (state.unit?.consumePendingReviewOnStop() == true) {
+                request.onConversationMessage?.invoke(HarnessMessage(
+                    HarnessMessageRole.USER, "本次未追加额度：${code.name}；${code.description}",
+                    source = HarnessMessageSource.BUDGET_DECISION, runId = request.runId,
+                    preserveOriginalContent = true
+                ))
+            }
+            traceLogger.record(
+                request.runId, "BUDGET", "stop", HarnessTraceStatus.FAILED,
+                code.description, state.iteration, details = budgetTraceDetails(budget, state.unit) + ("reason_code" to code.name)
+            )
+            val event = GenerateTaskState.HarnessEvent(
+                stage = GenerateTaskState.Stage.DELIVER, outcome = GenerateTaskState.Outcome.FAILED,
+                message = code.description, iteration = state.iteration, operation = "BUDGET",
+                diagnostics = diagnostics, timestamp = clock()
+            )
+            runCatching { eventLogger(request.runId, event) }
+            onEvent(event)
+            HarnessRunResult.Failed(request.runId, state.iteration, state.artifactPath, code.description, diagnostics)
+        }
+    }
+
+    private class RunState(var iteration: Int = 0, var artifactPath: String? = null, var unit: HarnessUnitBudget? = null)
+
+    private suspend fun runWithinBudget(
+        request: HarnessRunRequest,
+        runBudget: HarnessRunBudget,
+        state: RunState,
+        onEvent: suspend (GenerateTaskState.HarnessEvent) -> Unit
+    ): HarnessRunResult {
         val runStartedAt = System.nanoTime()
-        var artifactPath = request.artifactPath
-        var iteration = 0
+        var artifactPath by state::artifactPath
+        var iteration by state::iteration
         var selfTestFailureCount = 0
         var selfTestBypassed = false
         var totalModelTurns = 0
@@ -245,6 +286,8 @@ class AppHarnessOrchestrator(
                 throw HarnessLimitException("自动修复已达到 ${limits.maxCodeIterations} 轮上限")
             }
             iteration++
+            val unit = HarnessUnitBudget("iteration-$iteration", limits)
+            state.unit = unit
             val iterationStartedAt = System.nanoTime()
             var iterationTurn = 0
             traceLogger.record(
@@ -282,11 +325,20 @@ class AppHarnessOrchestrator(
                 var activePurpose = purpose
                 while (true) {
                     currentCoroutineContext().ensureActive()
-                    if (iterationTurn >= limits.maxTaskTurns) {
-                        throw HarnessLimitException(
-                            "代码编排轮次在 ${limits.maxTaskTurns} 次模型请求后仍未完成"
-                        )
-                    }
+                    val context = HarnessRequestContext(
+                        workspacePath = request.workspacePath,
+                        currentTaskStartIndex = currentRunStartIndex,
+                        targetPaths = request.fileTasks.map { it.path }
+                    )
+                    maybeReviewBudget(
+                        request, runBudget, unit, iteration, messages, context, request.metadata,
+                        feedback?.diagnostics.orEmpty(), ::appendConversationMessage,
+                        emit = { message, diagnostics -> emit(
+                            GenerateTaskState.Stage.MODEL, GenerateTaskState.Outcome.RUNNING,
+                            message, diagnostics, "BUDGET"
+                        ) }
+                    )
+                    unit.beginWorkTurn()
                     iterationTurn++
                     totalModelTurns++
                     emit(
@@ -296,6 +348,7 @@ class AppHarnessOrchestrator(
                         HarnessModelPurpose.INITIAL -> "正在请求模型规划并生成下一个项目文件"
                         HarnessModelPurpose.TOOL_FOLLOW_UP -> "正在把工具结果回传模型"
                         HarnessModelPurpose.REPAIR -> "正在请求模型规划下一项诊断修复"
+                        HarnessModelPurpose.BUDGET_REVIEW -> error("Budget review is not a work turn")
                     },
                     diagnostics = feedback?.diagnostics.orEmpty().let(::compactDiagnostics),
                     operation = activePurpose.name
@@ -309,11 +362,8 @@ class AppHarnessOrchestrator(
                         messages = messages.toList(),
                         diagnostics = feedback?.diagnostics.orEmpty().let(::compactDiagnostics),
                         metadata = request.metadata,
-                        context = HarnessRequestContext(
-                            workspacePath = request.workspacePath,
-                            currentTaskStartIndex = currentRunStartIndex,
-                            targetPaths = request.fileTasks.map { it.path }
-                        )
+                        context = context,
+                        runBudget = runBudget
                     ),
                     emit = { stage, outcome, message, diagnostics ->
                         emit(
@@ -419,6 +469,8 @@ class AppHarnessOrchestrator(
                         )
                     )
                     val result = executeTool(request, call, iteration)
+                    unit.recordTool(call, result)
+                    runBudget.recordToolState(call, result)
                     artifactPath = result.artifactPath ?: artifactPath
                     appendConversationMessage(messages, HarnessMessage(
                         role = HarnessMessageRole.TOOL,
@@ -475,6 +527,7 @@ class AppHarnessOrchestrator(
                         )
                     )
                 }
+                    unit.finishWorkTurn()
                     activePurpose = HarnessModelPurpose.TOOL_FOLLOW_UP
                 }
             } catch (error: CancellationException) {
@@ -547,6 +600,8 @@ class AppHarnessOrchestrator(
                     "task_count" to scheduledTasks.size.toString(),
                     "dependency_count" to task.dependsOn.size.toString()
                 )
+                val unit = HarnessUnitBudget("file-$taskNumber:${task.path}", limits)
+                state.unit = unit
                 val taskMessages = messages.toMutableList()
                 val taskStartIndex = taskMessages.size
                 appendConversationMessage(
@@ -579,6 +634,9 @@ class AppHarnessOrchestrator(
                     )
                     totalToolCalls++
                     val result = executeTool(request, call, iteration)
+                    runBudget.checkTime()
+                    unit.recordTool(call, result)
+                    runBudget.recordToolState(call, result)
                     artifactPath = result.artifactPath ?: artifactPath
                     appendConversationMessage(taskMessages, HarnessMessage(
                         role = HarnessMessageRole.ASSISTANT,
@@ -602,9 +660,23 @@ class AppHarnessOrchestrator(
 
                 var activePurpose = HarnessModelPurpose.INITIAL
                 var completed = false
-                repeat(limits.maxTaskTurns) {
-                    if (completed) return@repeat
+                while (!completed) {
                     currentCoroutineContext().ensureActive()
+                    val context = HarnessRequestContext(
+                        workspacePath = request.workspacePath,
+                        currentTaskStartIndex = taskStartIndex,
+                        targetPaths = listOf(task.path),
+                        dependencyPaths = contextPaths
+                    )
+                    maybeReviewBudget(
+                        request, runBudget, unit, iteration, taskMessages, context, taskMetadata,
+                        emptyList(), ::appendConversationMessage,
+                        emit = { message, diagnostics -> emit(
+                            GenerateTaskState.Stage.MODEL, GenerateTaskState.Outcome.RUNNING,
+                            message, diagnostics, "BUDGET"
+                        ) }
+                    )
+                    unit.beginWorkTurn()
                     totalModelTurns++
                     emit(
                         stage = GenerateTaskState.Stage.MODEL,
@@ -619,12 +691,8 @@ class AppHarnessOrchestrator(
                             iteration = iteration,
                             messages = taskMessages.toList(),
                             metadata = taskMetadata,
-                            context = HarnessRequestContext(
-                                workspacePath = request.workspacePath,
-                                currentTaskStartIndex = taskStartIndex,
-                                targetPaths = listOf(task.path),
-                                dependencyPaths = contextPaths
-                            )
+                            context = context,
+                            runBudget = runBudget
                         ),
                         emit = { stage, outcome, message, diagnostics ->
                             emit(
@@ -655,7 +723,8 @@ class AppHarnessOrchestrator(
                             )
                         ))
                         activePurpose = HarnessModelPurpose.TOOL_FOLLOW_UP
-                        return@repeat
+                        unit.finishWorkTurn()
+                        continue
                     }
 
                     val call = turn.toolCalls.single()
@@ -667,6 +736,8 @@ class AppHarnessOrchestrator(
                     totalToolCalls++
                     val result = taskPolicyFailure(call, task, request.planPath)
                         ?: executeTool(request, call, iteration)
+                    unit.recordTool(call, result)
+                    runBudget.recordToolState(call, result)
                     artifactPath = result.artifactPath ?: artifactPath
                     appendConversationMessage(taskMessages, HarnessMessage(
                         role = HarnessMessageRole.TOOL,
@@ -693,6 +764,7 @@ class AppHarnessOrchestrator(
                         call.arguments["path"] == task.path &&
                         result.success &&
                         task.path in result.changedFiles
+                    if (completed) unit.recordCompletion(task.path)
                     if (!completed && call.name == TOOL_WRITE_FILE && result.success) {
                         appendConversationMessage(taskMessages, HarnessMessage(
                             role = HarnessMessageRole.USER,
@@ -703,11 +775,7 @@ class AppHarnessOrchestrator(
                         ))
                     }
                     activePurpose = HarnessModelPurpose.TOOL_FOLLOW_UP
-                }
-                if (!completed) {
-                    throw HarnessLimitException(
-                        "文件任务 ${task.path} 在 ${limits.maxTaskTurns} 次模型请求后仍未完成"
-                    )
+                    unit.finishWorkTurn()
                 }
                 traceLogger.record(
                     runId = request.runId,
@@ -743,6 +811,7 @@ class AppHarnessOrchestrator(
             runner: suspend (HarnessCheckRequest) -> HarnessCheckResult
         ): HarnessCheckResult {
             currentCoroutineContext().ensureActive()
+            runBudget.checkTime()
             val stage = kind.eventStage()
             val checkStartedAt = System.nanoTime()
             val testScript = when (kind) {
@@ -788,6 +857,7 @@ class AppHarnessOrchestrator(
             val result = try {
                 runner(checkRequest)
             } catch (error: Exception) {
+                if (error is HarnessBudgetException) throw error
                 if (error is CancellationException) {
                     traceLogger.record(
                         runId = request.runId,
@@ -806,6 +876,7 @@ class AppHarnessOrchestrator(
                     diagnostics = listOf(error.stackTraceToString().take(MAX_STACK_TRACE_CHARS))
                 )
             }
+            runBudget.checkTime()
             artifactPath = result.artifactPath ?: artifactPath
             emit(
                 stage = stage,
@@ -841,6 +912,8 @@ class AppHarnessOrchestrator(
                     "artifact" to compactedResult.artifactPath?.let(::pathLabel).orEmpty()
                 )
             )
+            runBudget.recordCheck(kind, compactedResult)
+            state.unit?.recordQualityProgress(kind, compactedResult)
             return compactedResult
         }
 
@@ -1023,11 +1096,31 @@ class AppHarnessOrchestrator(
                 )
                 throw error
             }
-            val reason = error.message ?: "Harness 编排失败"
+            val reason = when {
+                error is HarnessBudgetException && error.reasonCode == HarnessBudgetReason.BUDGET_UNIT_LIMIT ->
+                    "自动执行额度已用尽，在 ${state.unit?.grantedTurns ?: limits.maxTaskTurns} 次模型请求后仍未完成；草稿已保留"
+                error is HarnessBudgetException -> error.reasonCode.description
+                else -> error.message ?: "Harness 编排失败"
+            }
             val diagnostics = when (error) {
+                is HarnessBudgetException -> listOf(error.reasonCode.name, error.budgetSummary, runBudget.summary()) +
+                    listOfNotNull(state.unit?.summary())
                 is HarnessModelTransportException -> buildTransportDiagnostics(error) + reason
                 else -> listOf(reason)
             }.distinct()
+            if (state.unit?.consumePendingReviewOnStop() == true) {
+                appendConversationMessage(messages, HarnessMessage(
+                    HarnessMessageRole.USER, "本次未追加额度：运行已停止；${diagnostics.firstOrNull().orEmpty().take(300)}",
+                    source = HarnessMessageSource.BUDGET_DECISION
+                ))
+            }
+            if (error is HarnessBudgetException) {
+                traceLogger.record(
+                    request.runId, "BUDGET", "stop", HarnessTraceStatus.FAILED,
+                    error.reasonCode.description, iteration,
+                    details = budgetTraceDetails(runBudget, state.unit) + ("reason_code" to error.reasonCode.name)
+                )
+            }
             emit(
                 stage = GenerateTaskState.Stage.DELIVER,
                 outcome = GenerateTaskState.Outcome.FAILED,
@@ -1060,6 +1153,130 @@ class AppHarnessOrchestrator(
         }
     }
 
+    private suspend fun maybeReviewBudget(
+        runRequest: HarnessRunRequest,
+        runBudget: HarnessRunBudget,
+        unit: HarnessUnitBudget,
+        iteration: Int,
+        messages: MutableList<HarnessMessage>,
+        context: HarnessRequestContext,
+        metadata: Map<String, String>,
+        diagnostics: List<String>,
+        append: (MutableList<HarnessMessage>, HarnessMessage) -> Unit,
+        emit: suspend (String, List<String>) -> Unit
+    ) {
+        currentCoroutineContext().ensureActive()
+        runBudget.checkRequestAvailable()
+        unit.checkCanContinue()
+        if (!unit.beginReview()) return
+
+        fun trace(operation: String, reason: String, extra: Map<String, String> = emptyMap()) {
+            traceLogger.record(
+                runRequest.runId, "BUDGET", operation,
+                if (operation == "review") HarnessTraceStatus.STARTED else HarnessTraceStatus.SUCCEEDED,
+                reason.take(300), iteration,
+                details = budgetTraceDetails(runBudget, unit) + metadata.filterKeys { it.startsWith("task_") } + extra
+            )
+        }
+        emit("当前已使用 ${unit.usedTurns}/${unit.grantedTurns} 次交互，正在询问是否需要追加。", emptyList())
+        trace("review", "宿主发起预算询问", mapOf("phase" to "MODEL"))
+        append(messages, HarnessMessage(
+            role = HarnessMessageRole.USER,
+            source = HarnessMessageSource.BUDGET_QUESTION,
+            content = """
+                <harness-budget-review>
+                当前工作单元：${unit.unitId}
+                已使用工作交互：${unit.usedTurns}
+                当前获批额度：${unit.grantedTurns}
+                单次最多追加：${limits.maxExtraTurnsPerGrant}
+                本工作单元剩余询问次数：${limits.maxExtensionReviewsPerUnit - unit.reviewCount}（不含本次）
+                本工作单元交互硬上限：${limits.maxTaskTurnsHardLimit}
+                宿主确认进展版本：${unit.progressVersion}；上次批准时版本：${unit.progressVersionAtLastGrant}
+                当前目标：${context.targetPaths.joinToString(", ").take(500)}
+                当前未解决事项：${diagnostics.joinToString("; ").take(500).ifBlank { "当前任务尚未完成，详见最新工具结果与任务要求" }}
+                请判断完成当前工作单元是否需要更多交互。
+                需要追加时，只返回 <starlit-extend turns="1到${limits.maxExtraTurnsPerGrant}的整数">剩余工作及追加原因</starlit-extend>。
+                不需要追加时，只返回 <starlit-extend turns="0"/>。
+                不要返回文件动作、Markdown 或额外解释。获批仅增加交互额度，不代表任务完成。
+                </harness-budget-review>
+            """.trimIndent()
+        ))
+        var failure: HarnessBudgetReason? = null
+        val turn = try {
+            withTimeoutOrNull(minOf(limits.budgetReviewTimeoutMs, runBudget.remainingMs)) {
+                requestModelTurn(
+                    HarnessModelRequest(
+                        runRequest.runId, HarnessModelPurpose.BUDGET_REVIEW, iteration,
+                        messages.toList(), diagnostics, metadata, context, runBudget
+                    ),
+                    emit = { _, _, message, errors -> emit(message, errors) }
+                )
+            }.also { if (it == null) failure = HarnessBudgetReason.BUDGET_REVIEW_UNAVAILABLE }
+        } catch (error: Exception) {
+            if (error is CancellationException || error is HarnessBudgetException) throw error
+            failure = when (error) {
+                is HarnessBudgetReviewException, is HarnessModelProtocolException,
+                is HarnessModelOutputTruncatedException -> HarnessBudgetReason.BUDGET_REVIEW_INVALID
+                is ContextBudgetExceededException -> HarnessBudgetReason.BUDGET_REVIEW_UNAVAILABLE
+                is HarnessModelTransportException -> {
+                    if (!error.isNetworkFailure && !error.isInputContextExceeded) throw error
+                    HarnessBudgetReason.BUDGET_REVIEW_UNAVAILABLE
+                }
+                else -> throw error
+            }
+            val response = when (error) {
+                is HarnessBudgetReviewException -> error.response
+                is HarnessModelOutputTruncatedException -> error.partialResponse
+                else -> null
+            }
+            response?.let { append(messages, HarnessMessage(
+                HarnessMessageRole.ASSISTANT, it, source = HarnessMessageSource.BUDGET_RESPONSE
+            )) }
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        runBudget.checkTime()
+        val decision = if (turn != null) {
+            append(messages, HarnessMessage(
+                HarnessMessageRole.ASSISTANT, turn.content,
+                // A budget-mode file action is recorded as text only, never as an executable call.
+                source = HarnessMessageSource.BUDGET_RESPONSE
+            ))
+            try {
+                if (turn.toolCalls.isNotEmpty()) throw HarnessBudgetReviewException("预算模式不能执行文件动作")
+                HarnessBudgetReviewProtocol.parse(turn.content, limits.maxExtraTurnsPerGrant)
+            } catch (_: HarnessBudgetReviewException) {
+                failure = HarnessBudgetReason.BUDGET_REVIEW_INVALID
+                null
+            }
+        } else null
+        // Recheck global protections after the review; grants cannot bypass a consumed request budget.
+        runBudget.checkRequestAvailable()
+        val resolution = unit.resolveReview(decision, failure)
+        val message = if (resolution.grantedExtra > 0) {
+            "已批准追加 ${resolution.grantedExtra} 次工作交互；当前已使用 ${unit.usedTurns}/${unit.grantedTurns} 次。" +
+                "继续完成当前任务，文件访问范围和验收条件保持原要求。"
+        } else {
+            "本次未追加额度：${resolution.reason?.description}。当前剩余 ${unit.remainingTurns} 次工作交互，" +
+                "请完成收尾；不得再次申请当前额度档位。"
+        }
+        append(messages, HarnessMessage(
+            HarnessMessageRole.USER, message, source = HarnessMessageSource.BUDGET_DECISION
+        ))
+        trace(if (resolution.grantedExtra > 0) "grant" else "deny", message, mapOf(
+            "requested_extra" to resolution.requestedExtra.toString(),
+            "granted_extra" to resolution.grantedExtra.toString(),
+            "reason_code" to resolution.reason?.name.orEmpty(),
+            "reason" to decision?.reason.orEmpty().take(300)
+        ))
+        emit(message, listOfNotNull(resolution.reason?.name))
+    }
+
+    private fun budgetTraceDetails(budget: HarnessRunBudget, unit: HarnessUnitBudget?): Map<String, String> =
+        unit?.traceDetails().orEmpty() + mapOf(
+            "sent_requests" to budget.sentModelRequests.toString(), "elapsed_ms" to budget.elapsedMs.toString()
+        )
+
     private suspend fun requestModelTurn(
         request: HarnessModelRequest,
         emit: suspend (
@@ -1071,9 +1288,11 @@ class AppHarnessOrchestrator(
     ): HarnessModelTurn {
         var lastError: Exception? = null
         var attemptRequest = request
-        val totalAttempts = limits.maxModelRequestRetries + 1
-        repeat(limits.maxModelRequestRetries + 1) { retryIndex ->
+        val maxRetries = if (request.purpose == HarnessModelPurpose.BUDGET_REVIEW) 0 else limits.maxModelRequestRetries
+        val totalAttempts = maxRetries + 1
+        repeat(totalAttempts) { retryIndex ->
             currentCoroutineContext().ensureActive()
+            attemptRequest.runBudget?.checkRequestAvailable()
             val attemptStartedAt = System.nanoTime()
             traceLogger.record(
                 runId = attemptRequest.runId,
@@ -1091,7 +1310,14 @@ class AppHarnessOrchestrator(
                 )
             )
             try {
+                if (!modelRepair.accountsForModelRequests) attemptRequest.runBudget?.acquireModelRequest()
                 val turn = modelRepair.requestTurn(attemptRequest)
+                attemptRequest.runBudget?.checkTime()
+                if (attemptRequest.purpose != HarnessModelPurpose.BUDGET_REVIEW &&
+                    (turn.budgetDecision != null || (turn.toolCalls.isEmpty() && "<starlit-extend" in turn.content))
+                ) {
+                    throw HarnessModelProtocolException("工作模式不能返回预算决策")
+                }
                 traceLogger.record(
                     runId = attemptRequest.runId,
                     component = "MODEL",
@@ -1156,6 +1382,7 @@ class AppHarnessOrchestrator(
                         }
                     }
                 )
+                if (error is HarnessBudgetException || request.purpose == HarnessModelPurpose.BUDGET_REVIEW) throw error
                 if (retryKind == null) {
                     emit(
                         GenerateTaskState.Stage.MODEL,
@@ -1286,7 +1513,7 @@ class AppHarnessOrchestrator(
                 )
             )
         } catch (error: Exception) {
-            if (error is CancellationException) throw error
+            if (error is CancellationException || error is HarnessBudgetException) throw error
             HarnessToolResult(
                 callId = call.id,
                 success = false,

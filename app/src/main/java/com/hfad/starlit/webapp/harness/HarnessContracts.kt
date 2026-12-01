@@ -66,6 +66,9 @@ enum class HarnessMessageSource {
     USER_INPUT,
     HOST_TASK,
     HOST_CONTEXT,
+    BUDGET_QUESTION,
+    BUDGET_RESPONSE,
+    BUDGET_DECISION,
     DIAGNOSTIC,
     MODEL,
     TOOL
@@ -86,7 +89,8 @@ data class HarnessMessage(
 enum class HarnessModelPurpose {
     INITIAL,
     TOOL_FOLLOW_UP,
-    REPAIR
+    REPAIR,
+    BUDGET_REVIEW
 }
 
 data class HarnessModelRequest(
@@ -96,7 +100,9 @@ data class HarnessModelRequest(
     val messages: List<HarnessMessage>,
     val diagnostics: List<String> = emptyList(),
     val metadata: Map<String, String> = emptyMap(),
-    val context: HarnessRequestContext = HarnessRequestContext()
+    val context: HarnessRequestContext = HarnessRequestContext(),
+    // Shared only by the current run; conversation history never restores authority or counters.
+    @Transient val runBudget: HarnessRunBudget? = null
 )
 
 data class HarnessRequestContext(
@@ -108,10 +114,13 @@ data class HarnessRequestContext(
 
 data class HarnessModelTurn(
     val content: String = "",
-    val toolCalls: List<HarnessToolCall> = emptyList()
+    val toolCalls: List<HarnessToolCall> = emptyList(),
+    val budgetDecision: HarnessBudgetDecision? = null
 )
 
 fun interface HarnessModelRepair {
+    /** Streaming implementations count at their actual send entry, including internal retries. */
+    val accountsForModelRequests: Boolean get() = false
     suspend fun requestTurn(request: HarnessModelRequest): HarnessModelTurn
 }
 
@@ -192,7 +201,18 @@ data class HarnessLimits(
     val modelRetryBaseDelayMs: Long = 600,
     val modelRetryMaxDelayMs: Long = 2_400,
     val maxDiagnostics: Int = 40,
-    val maxDiagnosticChars: Int = 24_000
+    val maxDiagnosticChars: Int = 24_000,
+    val enableTurnExtension: Boolean = true,
+    val extensionLeadTurns: Int = 2,
+    val maxExtraTurnsPerGrant: Int = 8,
+    val maxExtensionReviewsPerUnit: Int = 3,
+    val maxTaskTurnsHardLimit: Int = 36,
+    val maxRunModelRequests: Int = 256,
+    val maxRunDurationMs: Long = 30L * 60 * 1_000,
+    val maxConsecutiveNoProgressTurns: Int = 6,
+    val maxRepeatedActionResults: Int = 3,
+    val budgetReviewMaxOutputTokens: Int = 512,
+    val budgetReviewTimeoutMs: Long = 45_000
 ) {
     init {
         require(maxCodeIterations > 0)
@@ -203,6 +223,17 @@ data class HarnessLimits(
         require(modelRetryMaxDelayMs >= modelRetryBaseDelayMs)
         require(maxDiagnostics > 0)
         require(maxDiagnosticChars > 0)
+        require(maxTaskTurnsHardLimit >= maxTaskTurns)
+        require(extensionLeadTurns > 0)
+        require(!enableTurnExtension || extensionLeadTurns < maxTaskTurns)
+        require(maxExtraTurnsPerGrant > 0)
+        require(maxExtensionReviewsPerUnit >= 0)
+        require(maxRunModelRequests > 0)
+        require(maxRunDurationMs > 0)
+        require(maxConsecutiveNoProgressTurns > 0)
+        require(maxRepeatedActionResults > 0)
+        require(budgetReviewMaxOutputTokens > 0)
+        require(budgetReviewTimeoutMs > 0)
     }
 
     private companion object {

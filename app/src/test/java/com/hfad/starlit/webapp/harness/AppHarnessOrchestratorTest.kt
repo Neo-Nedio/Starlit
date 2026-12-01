@@ -674,6 +674,7 @@ class AppHarnessOrchestratorTest {
                     }
 
                     HarnessModelPurpose.REPAIR -> HarnessModelTurn()
+                    HarnessModelPurpose.BUDGET_REVIEW -> error("Unexpected budget review in legacy test")
                 }
             },
             fileTool = HarnessFileTool { request ->
@@ -772,7 +773,7 @@ class AppHarnessOrchestratorTest {
             builder = HarnessBuilder { HarnessCheckResult(true, "build ok") },
             inspector = HarnessInspector { HarnessCheckResult(true, "runtime ok") },
             testRunner = HarnessTestRunner { HarnessCheckResult(true, "tests ok") },
-            limits = HarnessLimits(maxTaskTurns = interactionCount + 1)
+            limits = HarnessLimits(maxTaskTurns = interactionCount + 1, enableTurnExtension = false)
         )
 
         val result = withTimeout(5_000) {
@@ -860,7 +861,7 @@ class AppHarnessOrchestratorTest {
             builder = HarnessBuilder { HarnessCheckResult(true, "build ok") },
             inspector = HarnessInspector { HarnessCheckResult(true, "runtime ok") },
             testRunner = HarnessTestRunner { HarnessCheckResult(true, "tests ok") },
-            limits = HarnessLimits(maxTaskTurns = 2)
+            limits = HarnessLimits(maxTaskTurns = 2, enableTurnExtension = false)
         )
 
         val result = withTimeout(5_000) {
@@ -981,7 +982,7 @@ class AppHarnessOrchestratorTest {
             builder = HarnessBuilder { HarnessCheckResult(true, "build ok") },
             inspector = HarnessInspector { HarnessCheckResult(true, "runtime ok") },
             testRunner = HarnessTestRunner { HarnessCheckResult(true, "tests ok") },
-            limits = HarnessLimits(maxTaskTurns = 2)
+            limits = HarnessLimits(maxTaskTurns = 2, enableTurnExtension = false)
         )
 
         val result = orchestrator.run(
@@ -1020,7 +1021,7 @@ class AppHarnessOrchestratorTest {
             builder = HarnessBuilder { HarnessCheckResult(true, "build ok") },
             inspector = HarnessInspector { HarnessCheckResult(true, "runtime ok") },
             testRunner = HarnessTestRunner { HarnessCheckResult(true, "tests ok") },
-            limits = HarnessLimits(maxTaskTurns = 2)
+            limits = HarnessLimits(maxTaskTurns = 2, enableTurnExtension = false)
         )
 
         val result = orchestrator.run(
@@ -1062,7 +1063,7 @@ class AppHarnessOrchestratorTest {
             builder = HarnessBuilder { HarnessCheckResult(true, "build ok") },
             inspector = HarnessInspector { HarnessCheckResult(true, "runtime ok") },
             testRunner = HarnessTestRunner { HarnessCheckResult(true, "tests ok") },
-            limits = HarnessLimits(maxTaskTurns = 2)
+            limits = HarnessLimits(maxTaskTurns = 2, enableTurnExtension = false)
         )
 
         val result = orchestrator.run(
@@ -1082,6 +1083,7 @@ class AppHarnessOrchestratorTest {
             val repair = StreamingHarnessModelRepair(
                 config = ChatCallConfig("https://example.invalid", "key", "model", "openai"),
                 streamChatCompletion = { _, request ->
+                    request.beforeSendListener?.invoke()
                     sends++
                     request.finishReasonListener?.invoke("length")
                     flowOf(
@@ -1125,6 +1127,7 @@ class AppHarnessOrchestratorTest {
             val repair = StreamingHarnessModelRepair(
                 config = ChatCallConfig("https://example.invalid", "key", "model", "openai"),
                 streamChatCompletion = { _, request ->
+                    request.beforeSendListener?.invoke()
                     sent += request
                     val text = request.messages.joinToString("\n") { it.content.toString() }
                     assertTrue(text.contains("checkout() 的接口签名保持原样，不能增加参数"))

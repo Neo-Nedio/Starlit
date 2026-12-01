@@ -17,6 +17,8 @@ import com.hfad.starlit.data.logging.api.ApiLogRedactor
 import com.hfad.starlit.data.logging.api.ApiRequestTrace
 import com.hfad.starlit.chat.context.ContextTokenCounter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
@@ -114,6 +116,8 @@ object StreamingApiService {
         }
 
         val call = callFactory.newCall(builder.build())
+        currentCoroutineContext().ensureActive()
+        request.beforeSendListener?.invoke()
         call.enqueue(
             createStreamingCallback(
                 call = call,
@@ -154,6 +158,8 @@ object StreamingApiService {
         }
 
         val call = callFactory.newCall(builder.build())
+        currentCoroutineContext().ensureActive()
+        request.beforeSendListener?.invoke()
         call.enqueue(
             createStreamingCallback(
                 call = call,

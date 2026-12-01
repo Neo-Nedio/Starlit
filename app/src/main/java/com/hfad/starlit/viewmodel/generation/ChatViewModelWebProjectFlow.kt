@@ -24,6 +24,7 @@ import com.hfad.starlit.webapp.harness.HarnessBuilder
 import com.hfad.starlit.webapp.harness.HarnessCheckResult
 import com.hfad.starlit.webapp.harness.HarnessFileTask
 import com.hfad.starlit.webapp.harness.HarnessLimits
+import com.hfad.starlit.webapp.harness.HarnessModelPurpose
 import com.hfad.starlit.webapp.harness.HarnessRunRequest
 import com.hfad.starlit.webapp.harness.HarnessRunResult
 import com.hfad.starlit.webapp.harness.StreamingHarnessModelRepair
@@ -543,16 +544,19 @@ internal suspend fun ChatViewModel.generateWebProjectFlow(
                 },
                 onProgress = { progress ->
                     withContext(Dispatchers.Main.immediate) {
+                        val reviewingBudget = progress.purpose == HarnessModelPurpose.BUDGET_REVIEW
                         if (state.thinkingContent.isBlank()) {
                             updateStreamingThinking(
                                 state,
-                                "正在执行第 ${progress.iteration} 轮多文件编排 · " +
+                                (if (reviewingBudget) "正在评估本轮是否需要追加交互额度 · "
+                                else "正在执行第 ${progress.iteration} 轮多文件编排 · ") +
                                     "已接收 ${progress.receivedChars} 字符",
                                 force = progress.receivedChars == 0
                             )
                         }
                         state.harnessProgressReporter?.report(
-                            message = "模型正在编排项目文件 · ${progress.receivedChars} 字符",
+                            message = if (reviewingBudget) "正在评估是否追加交互额度"
+                                else "模型正在编排项目文件 · ${progress.receivedChars} 字符",
                             stage = GenerateTaskState.Stage.MODEL.name,
                             iteration = progress.iteration,
                             progress = 25

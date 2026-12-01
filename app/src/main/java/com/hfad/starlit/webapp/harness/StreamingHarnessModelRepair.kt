@@ -15,6 +15,8 @@ import com.hfad.starlit.data.logging.harness.HarnessTraceStatus
 import com.hfad.starlit.data.logging.harness.elapsedMillisSince
 import com.hfad.starlit.data.logging.harness.record
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import java.security.MessageDigest
@@ -33,6 +35,8 @@ class StreamingHarnessModelRepair(
         StreamingApiService::streamChatCompletion
 ) : HarnessModelRepair {
 
+    override val accountsForModelRequests: Boolean get() = true
+
     private val callSequence = AtomicLong()
 
     init {
@@ -42,8 +46,11 @@ class StreamingHarnessModelRepair(
     }
 
     override suspend fun requestTurn(request: HarnessModelRequest): HarnessModelTurn {
+        val review = request.purpose == HarnessModelPurpose.BUDGET_REVIEW
+        val reviewOutput = request.runBudget?.limits?.budgetReviewMaxOutputTokens ?: 512
         val compressor = HarnessContextCompressor(ModelRequestBudget(
-            config, contextTokenLimit, maxTokens, ModelRequestBudget.FILE_MIN_OUTPUT_TOKENS
+            config, contextTokenLimit, if (review) minOf(maxTokens, reviewOutput) else maxTokens,
+            if (review) 128 else ModelRequestBudget.FILE_MIN_OUTPUT_TOKENS
         ))
         val prepared = try {
             compressor.prepare(request)
@@ -66,7 +73,7 @@ class StreamingHarnessModelRepair(
         try {
             return requestAttempt(request, prepared)
         } catch (error: HarnessModelTransportException) {
-            if (!error.isInputContextExceeded) throw error
+            if (review || !error.isInputContextExceeded) throw error
             // No turn has returned to the orchestrator, so no tool from this attempt was executed.
             val tighter = compressor.prepare(request, tighterTargetTokens = minOf(
                 prepared.budget.inputTokens / 2, prepared.afterTokens * 3 / 4
@@ -120,7 +127,8 @@ class StreamingHarnessModelRepair(
                 operation = "harness.${request.purpose.name.lowercase()}",
                 iteration = request.iteration
             ),
-            finishReasonListener = { finishReason = it }
+            finishReasonListener = { finishReason = it },
+            beforeSendListener = { request.runBudget?.acquireModelRequest() }
         )
         val response = StringBuilder()
         var completed = false
@@ -146,7 +154,10 @@ class StreamingHarnessModelRepair(
         )
 
         try {
+            currentCoroutineContext().ensureActive()
+            request.runBudget?.checkRequestAvailable()
             streamChatCompletion(config, apiRequest).collect { event ->
+                request.runBudget?.checkTime()
                 when (event) {
                     is StreamingApiService.StreamEvent.Start -> {
                         traceLogger.record(
@@ -265,7 +276,8 @@ class StreamingHarnessModelRepair(
             }
             if (ModelContextErrors.isOutputTruncated(finishReason)) {
                 throw HarnessModelOutputTruncatedException(
-                    requireNotNull(finishReason), apiRequest.maxTokens, response.length
+                    requireNotNull(finishReason), apiRequest.maxTokens, response.length,
+                    partialResponse = response.toString().takeIf { request.purpose == HarnessModelPurpose.BUDGET_REVIEW }
                 )
             }
             traceLogger.record(
@@ -300,7 +312,14 @@ class StreamingHarnessModelRepair(
                     "response_sha256" to sha256(response.toString())
                 )
             )
-            val turn = HarnessSingleActionProtocol.parse(response.toString(), callId)
+            val turn = if (request.purpose == HarnessModelPurpose.BUDGET_REVIEW) {
+                HarnessModelTurn(
+                    content = response.toString(),
+                    budgetDecision = HarnessBudgetReviewProtocol.parse(
+                        response.toString(), request.runBudget?.limits?.maxExtraTurnsPerGrant ?: 8
+                    )
+                )
+            } else HarnessSingleActionProtocol.parse(response.toString(), callId)
             traceLogger.record(
                 runId = request.runId,
                 component = "MODEL_PROTOCOL",
@@ -482,7 +501,8 @@ class HarnessModelTransportException(
 class HarnessModelOutputTruncatedException(
     val finishReason: String,
     val maxTokens: Int,
-    val partialResponseChars: Int
+    val partialResponseChars: Int,
+    val partialResponse: String? = null
 ) : StreamingHarnessModelException(
     "模型输出额度不足：finish_reason=$finishReason，max_tokens=$maxTokens，" +
         "已丢弃 $partialResponseChars 字符的不完整响应。请检查阶段输出额度或拆分文件任务。"
@@ -506,7 +526,7 @@ internal object HarnessSingleActionProtocol {
     private val deletePattern = Regex("""\A<starlit-delete path="([^"\r\n]+)"\s*/>\z""")
     private val finishPattern = Regex("""\A<starlit-finish\s*/>\z""")
     private val actionTagPattern = Regex(
-        """<\s*/?\s*starlit-(?:write|read|list|delete|finish)\b""",
+        """<\s*/?\s*starlit-(?:write|read|list|delete|finish|extend)\b""",
         RegexOption.IGNORE_CASE
     )
     private val historyWritePattern = Regex(
@@ -580,19 +600,31 @@ internal object HarnessSingleActionProtocol {
         throw HarnessModelProtocolException("$reason：${compactForError(action)}")
     }
 
-    fun toApiMessages(messages: List<HarnessMessage>): List<ApiMessage> {
+    fun toApiMessages(
+        messages: List<HarnessMessage>,
+        purpose: HarnessModelPurpose = HarnessModelPurpose.INITIAL,
+        maxExtraTurns: Int = 8
+    ): List<ApiMessage> {
         val system = messages
             .asSequence()
             .filter { it.role == HarnessMessageRole.SYSTEM }
             .map(HarnessMessage::content)
             .filter(String::isNotBlank)
             .toList()
+        val review = purpose == HarnessModelPurpose.BUDGET_REVIEW
         val result = mutableListOf(
             ApiMessage(
                 role = "system",
-                content = (system + protocolPrompt).joinToString("\n\n")
+                content = if (review) {
+                    HarnessBudgetReviewProtocol.systemPrompt(maxExtraTurns)
+                } else (system + protocolPrompt).joinToString("\n\n")
             )
         )
+        if (review && system.isNotEmpty()) {
+            // Work prompts can themselves mandate file actions. Keep them as reference data,
+            // never as competing system instructions during a host-initiated budget review.
+            result += ApiMessage("user", "<harness-work-context>\n" + system.joinToString("\n\n") + "\n</harness-work-context>")
+        }
 
         messages.asSequence()
             .filterNot { it.role == HarnessMessageRole.SYSTEM }

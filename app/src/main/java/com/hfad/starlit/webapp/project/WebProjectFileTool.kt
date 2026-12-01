@@ -232,6 +232,7 @@ class WebProjectFileTool(
                         output = TOOL_GSON.toJson(entries),
                         metadata = mapOf(
                             "path" to path,
+                            "evidence_sha256" to WebProjectPaths.sha256(TOOL_GSON.toJson(entries).toByteArray(Charsets.UTF_8)),
                             "recursive" to recursive.toString(),
                             "entry_count" to entries.size.toString(),
                             "file_count" to entries.count { !it.directory }.toString(),
