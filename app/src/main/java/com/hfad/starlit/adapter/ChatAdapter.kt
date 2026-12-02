@@ -3,14 +3,19 @@ package com.hfad.starlit.adapter
 import android.animation.AnimatorInflater
 import android.animation.AnimatorSet
 import android.app.Dialog
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
+import android.net.http.SslError
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -20,7 +25,6 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
-import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.bumptech.glide.Glide
@@ -36,10 +40,12 @@ import com.hfad.starlit.databinding.ItemChatLoadingBinding
 import com.hfad.starlit.databinding.ItemChatUserBinding
 import com.hfad.starlit.webapp.runtime.StarlitWebViewRuntime
 import com.hfad.starlit.chat.format.RichTextFormatter
-import com.hfad.starlit.webapp.runtime.WebProjectContentServer
-import com.hfad.starlit.webapp.project.WebAppProjectResolver
-import com.hfad.starlit.webapp.project.WebAppProjectSnapshotKind
 import com.hfad.starlit.webapp.project.WebAppProjectWorkspace
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 class ChatAdapter(
@@ -137,36 +143,22 @@ class ChatAdapter(
         position: Int,
         payloads: MutableList<Any>
     ) {
-        if (payloads.isNotEmpty()) {
-            val message = getItem(position)
-            when (holder) {
-                is UserMessageViewHolder -> {
-                    if (payloads.contains(PAYLOAD_APPEARANCE_CHANGED)) holder.bind(message)
-                    else super.onBindViewHolder(holder, position, payloads)
-                }
-                is AssistantMessageViewHolder -> {
-                    if (payloads.contains(PAYLOAD_APPEARANCE_CHANGED)) holder.bind(message)
-                    else holder.updateContent(message)
-                }
-                is LoadingViewHolder -> {
-                    if (payloads.contains(PAYLOAD_APPEARANCE_CHANGED)) holder.bind(message)
-                    else holder.updateThinking(message.thinking)
-                }
-                is HarnessActivityRenderer.HarnessActivityViewHolder -> {
-                    message.generateTaskState?.let { state ->
-                        holder.bind(
-                            state,
-                            effectiveTextColor,
-                            effectiveSecondaryColor,
-                            effectiveMutedColor,
-                            appearanceSettings.chatTextSizeSp
-                        )
-                    }
-                }
-                else -> super.onBindViewHolder(holder, position, payloads)
+        val payload = ChatMessagePayload.merge(payloads)
+        if (payload == null) {
+            onBindViewHolder(holder, position)
+            return
+        }
+        val message = getItem(position)
+        when (holder) {
+            is AssistantMessageViewHolder -> {
+                if (payload.contentChanged) holder.updateBody(message.content)
+                if (payload.statusChanged) holder.updateStatus(message)
             }
-        } else {
-            super.onBindViewHolder(holder, position, payloads)
+            is LoadingViewHolder -> {
+                if (payload.contentChanged || payload.statusChanged) holder.updateTitle(message)
+                if (payload.thinkingChanged) holder.updateThinking(message.thinking)
+            }
+            else -> onBindViewHolder(holder, position)
         }
     }
 
@@ -184,6 +176,16 @@ class ChatAdapter(
             is AssistantMessageViewHolder -> holder.clearWebView()
             is LoadingViewHolder -> holder.unbind()
         }
+    }
+
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        for (index in 0 until recyclerView.childCount) {
+            when (val holder = recyclerView.getChildViewHolder(recyclerView.getChildAt(index))) {
+                is AssistantMessageViewHolder -> holder.clearWebView()
+                is LoadingViewHolder -> holder.unbind()
+            }
+        }
+        super.onDetachedFromRecyclerView(recyclerView)
     }
 
     inner class UserMessageViewHolder(
@@ -211,6 +213,14 @@ class ChatAdapter(
     ) : RecyclerView.ViewHolder(binding.root) {
         private var appWebView: WebView? = null
         private var statusAnimatorSet: AnimatorSet? = null
+        private var loadedPreviewIdentity: ChatWebPreviewIdentity? = null
+        private var activePreviewUrl: String? = null
+        private var previewStarted = false
+        private var previewGeneration = 0
+        private var preparationGeneration = 0
+        private var previewJob: Job? = null
+        private val previewScope = CoroutineScope(Dispatchers.Main.immediate)
+        private var boundHtmlPath: String? = null
 
         init {
             binding.root.setOnLongClickListener {
@@ -228,56 +238,97 @@ class ChatAdapter(
             bindImage(binding.ivImage, message.imagePath)
             bindStatus(message)
 
-            val previewReady = message.appHtmlPath
-                ?.takeIf(String::isNotBlank)
-                ?.let(::setupWebView) == true
-            binding.webViewContainer.visibility = if (previewReady) View.VISIBLE else View.GONE
-            if (!previewReady) {
+            val htmlPath = message.appHtmlPath?.takeIf(String::isNotBlank)
+            binding.webViewContainer.visibility = if (htmlPath != null) View.VISIBLE else View.GONE
+            if (htmlPath != null) {
+                prepareWebView(htmlPath)
+            } else {
                 clearWebViewOnly()
             }
         }
 
-        private fun setupWebView(htmlPath: String): Boolean {
-            val snapshot = runCatching {
-                WebAppProjectResolver.resolve(File(htmlPath))
-            }.getOrElse {
-                return false
-            }
-            val isManagedProject = snapshot.kind != WebAppProjectSnapshotKind.LEGACY
-            val contentServer = if (isManagedProject) {
-                runCatching {
-                    WebProjectContentServer.create(
-                        projectRoot = snapshot.contentRoot,
-                        entryFile = snapshot.entryFile,
-                        projectId = snapshot.manifest.projectId,
-                        revision = snapshot.version?.let { version ->
-                            val prefix = if (snapshot.kind == WebAppProjectSnapshotKind.DRAFT) {
-                                "d"
-                            } else {
-                                "r"
-                            }
-                            "$prefix-$version"
-                        }
-                    )
-                }.getOrElse {
-                    return false
+        private fun prepareWebView(htmlPath: String) {
+            if (htmlPath != boundHtmlPath) clearWebViewOnly()
+            boundHtmlPath = htmlPath
+            binding.btnFullscreen.setOnClickListener { onFullscreenClick?.invoke(htmlPath) }
+            previewJob?.cancel()
+            val generation = ++preparationGeneration
+            previewJob = previewScope.launch {
+                // Resolving a project and hashing its files must not block RecyclerView binding.
+                val preview = withContext(Dispatchers.IO) {
+                    runCatching { ChatWebPreview.prepare(htmlPath) }.getOrNull()
                 }
-            } else {
-                null
+                if (generation != preparationGeneration) return@launch
+                if (preview == null) {
+                    clearWebViewOnly()
+                    binding.webViewContainer.visibility = View.GONE
+                    return@launch
+                }
+                setupWebView(preview)
             }
+        }
 
+        private fun setupWebView(preview: ChatWebPreview) {
+            if (preview.identity != null && preview.identity == loadedPreviewIdentity && appWebView != null &&
+                (!previewStarted || appWebView?.url == preview.entryUrl)
+            ) {
+                return
+            }
+            val snapshot = preview.snapshot
+            val contentServer = preview.contentServer
+            val isManagedProject = contentServer != null
+            val generation = ++previewGeneration
+            loadedPreviewIdentity = preview.identity
+            activePreviewUrl = preview.entryUrl
+            previewStarted = false
             ensureWebView().apply {
-                webViewClient = contentServer?.let { server ->
-                    object : WebViewClient() {
-                        override fun shouldInterceptRequest(
-                            view: WebView,
-                            request: WebResourceRequest
-                        ): WebResourceResponse? {
-                            return runCatching { server.intercept(request) }.getOrNull()
-                                ?: super.shouldInterceptRequest(view, request)
+                stopLoading()
+                webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                        runCatching { contentServer?.intercept(request) }.getOrNull()
+                            ?: super.shouldInterceptRequest(view, request)
+
+                    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                        if (generation == previewGeneration) {
+                            if (url == activePreviewUrl) previewStarted = true
+                            else loadedPreviewIdentity = null
                         }
                     }
-                } ?: WebViewClient()
+
+                    override fun onPageFinished(view: WebView, url: String?) {
+                        if (generation == previewGeneration) {
+                            if (url == activePreviewUrl) previewStarted = true
+                            else loadedPreviewIdentity = null
+                        }
+                    }
+
+                    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                        if (generation == previewGeneration && request.isForMainFrame) loadedPreviewIdentity = null
+                    }
+
+                    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+                        if (generation == previewGeneration && request.isForMainFrame) loadedPreviewIdentity = null
+                    }
+
+                    override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                        if (generation == previewGeneration) loadedPreviewIdentity = null
+                        handler.cancel()
+                    }
+
+                    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                        if (view === appWebView) {
+                            loadedPreviewIdentity = null
+                            activePreviewUrl = null
+                            previewStarted = false
+                            previewGeneration++
+                            onWebViewReleased?.invoke(view)
+                            binding.appWebViewHost.removeView(view)
+                            view.destroy()
+                            appWebView = null
+                        }
+                        return true
+                    }
+                }
                 webChromeClient = WebChromeClient()
                 settings.apply {
                     javaScriptEnabled = true
@@ -303,14 +354,10 @@ class ChatAdapter(
                     }
                     false
                 }
-                loadUrl(contentServer?.entryUrl ?: "file://${snapshot.entryFile.absolutePath}")
+                val entryUrl = preview.entryUrl
+                loadUrl(entryUrl)
                 onActiveWebViewChanged?.invoke(this)
             }
-
-            binding.btnFullscreen.setOnClickListener {
-                onFullscreenClick?.invoke(htmlPath)
-            }
-            return true
         }
 
         private fun ensureWebView(): WebView {
@@ -333,16 +380,27 @@ class ChatAdapter(
         }
 
         private fun clearWebViewOnly() {
+            previewJob?.cancel()
+            previewJob = null
+            preparationGeneration++
+            boundHtmlPath = null
+            loadedPreviewIdentity = null
+            val hadPreview = activePreviewUrl != null
+            activePreviewUrl = null
+            previewStarted = false
+            previewGeneration++
             appWebView?.let { webView ->
-                onWebViewReleased?.invoke(webView)
-                webView.loadUrl("about:blank")
+                if (hadPreview) {
+                    onWebViewReleased?.invoke(webView)
+                    webView.stopLoading()
+                    webView.loadUrl("about:blank")
+                }
             }
         }
 
-        fun updateContent(message: ChatMessage) {
-            bindRichText(binding.tvMessage, message.content, RichTextRole.ASSISTANT)
-            bindStatus(message)
-        }
+        fun updateBody(content: String) = bindRichText(binding.tvMessage, content, RichTextRole.ASSISTANT)
+
+        fun updateStatus(message: ChatMessage) = bindStatus(message)
 
         private fun bindStatus(message: ChatMessage) {
             val statusText = message.statusText
@@ -385,7 +443,7 @@ class ChatAdapter(
         fun bind(message: ChatMessage) {
             val context = binding.root.context
             binding.tvLoadingStatus.setTextColor(effectiveMutedColor)
-            binding.tvThinkingTitle.text = message.statusText ?: message.content.ifBlank { "正在处理" }
+            updateTitle(message)
             binding.tvThinkingTitle.textSize = appearanceSettings.chatTextSizeSp
             binding.tvThinkingTitle.setTextColor(
                 ContextCompat.getColor(context, R.color.mt_text_primary)
@@ -397,6 +455,10 @@ class ChatAdapter(
                 animatorSet?.setTarget(binding.loadingContainer)
                 animatorSet?.start()
             }
+        }
+
+        fun updateTitle(message: ChatMessage) {
+            binding.tvThinkingTitle.text = message.statusText ?: message.content.ifBlank { "正在处理" }
         }
 
         fun updateThinking(thinking: String?) {
@@ -561,40 +623,5 @@ class ChatAdapter(
         USER,
         ASSISTANT,
         THINKING
-    }
-}
-
-class ChatMessageDiffCallback : DiffUtil.ItemCallback<ChatMessage>() {
-
-    override fun areItemsTheSame(oldItem: ChatMessage, newItem: ChatMessage): Boolean {
-        return oldItem.messageId == newItem.messageId
-    }
-
-    override fun areContentsTheSame(oldItem: ChatMessage, newItem: ChatMessage): Boolean {
-        return oldItem == newItem
-    }
-
-    override fun getChangePayload(oldItem: ChatMessage, newItem: ChatMessage): Any? {
-        if (oldItem.messageId == newItem.messageId &&
-            oldItem.role == newItem.role &&
-            oldItem.appHtmlPath == newItem.appHtmlPath &&
-            (oldItem.content != newItem.content ||
-                oldItem.statusText != newItem.statusText ||
-                oldItem.showStatusLoader != newItem.showStatusLoader) &&
-            oldItem.role == ChatMessage.ROLE_ASSISTANT) {
-            return "content_changed"
-        }
-
-        if (oldItem.messageId == newItem.messageId &&
-            oldItem.isStreaming && newItem.isStreaming &&
-            oldItem.thinking != newItem.thinking) {
-            return "thinking_changed"
-        }
-
-        if (oldItem.isStreaming != newItem.isStreaming) {
-            return null
-        }
-
-        return null
     }
 }
