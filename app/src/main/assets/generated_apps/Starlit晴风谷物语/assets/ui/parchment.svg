@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" shape-rendering="crispEdges">
+  <rect width="96" height="96" fill="#f2e3bb"/>
+  <path fill="#f7eccb" d="M4 8h24v2H4zM42 6h19v2H42zM72 18h18v2H72zM12 36h14v2H12zM55 31h22v2H55zM8 71h28v2H8zM63 81h21v2H63z"/>
+  <path fill="#e7d5a9" d="M18 20h5v2h-5zM38 17h2v4h-2zM83 38h4v2h-4zM33 48h7v2h-7zM9 56h3v3H9zM52 63h3v2h-3zM78 68h7v2h-7zM43 88h5v2h-5z"/>
+  <g fill="#cdb98c"><rect x="6" y="25" width="2" height="2"/><rect x="30" y="12" width="2" height="2"/><rect x="66" y="12" width="2" height="2"/><rect x="91" y="29" width="2" height="2"/><rect x="23" y="61" width="2" height="2"/><rect x="47" y="42" width="2" height="2"/><rect x="69" y="51" width="2" height="2"/><rect x="87" y="91" width="2" height="2"/><rect x="14" y="84" width="2" height="2"/></g>
+  <g fill="#fff6df"><rect x="16" y="45" width="2" height="2"/><rect x="60" y="23" width="2" height="2"/><rect x="37" y="77" width="2" height="2"/><rect x="75" y="6" width="2" height="2"/></g>
+</svg>
